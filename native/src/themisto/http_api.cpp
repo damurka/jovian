@@ -456,8 +456,11 @@ namespace themisto
         // Stops every session and then the supervisor itself (answered
         // first; the stopping happens on main.cpp's thread).
         m_server.Post(m_route + "shutdown", [this](const httplib::Request&, httplib::Response& res) {
-            sendJson(res, 200, { { "status", "shutting down" } });
-            if (m_onShutdown) m_onShutdown();
+            const std::string body = json{ { "status", "shutting down" } }.dump();
+            // (the last function is called once the answer has gone out: this process may end right after)
+            res.set_content_provider(body.size(), "application/json",
+                [body](std::size_t offset, std::size_t length, httplib::DataSink& sink) { return sink.write(body.data() + offset, length); },
+                [this](bool) { if (m_onShutdown) m_onShutdown(); });
         });
 
         m_server.Get(m_route + "sessions", [this](const httplib::Request&, httplib::Response& res) {

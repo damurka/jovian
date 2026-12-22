@@ -391,10 +391,12 @@ int main(int argc, char* argv[])
     }
 
     // Each kernel gets a real shutdown_request, as stopSession() always does.
+    const bool anyoneToTell = !registry.sessions().empty() && activity.openConnections() > 0;
     registry.stopAll();
     // Not httpApi.stop(), which would wait for every open WebSocket: stopping the sessions has told their clients
-    // (a moment for that to go out), and nothing else is left to finish.
-    if (activity.openConnections() > 0) std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    // (a moment for that to go out), and nothing else is left to finish. A connection whose session was stopped before
+    // is only on its way out, which can take a while: nobody waits for that.
+    for (int i = 0; anyoneToTell && i < 40 && activity.openConnections() > 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
     std::cout.flush();
     std::cerr.flush();
     std::_Exit(0);

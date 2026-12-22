@@ -1,6 +1,7 @@
 // What a client in any language relies on (docs/guides/writing-a-wrapper.md), with nothing but frames and HTTP: Themisto
 // queues, times, interrupts, remembers and starts apps itself. And the same through lib.
 import { test } from 'node:test';
+import { spawnSync } from 'node:child_process';
 import * as assert from 'node:assert';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -89,6 +90,20 @@ test('a client with nothing but frames', { skip }, async (t) => {
         assert.strictEqual((await ended(later, 'again')).status, 'ok');
         await later.close();
     });
+});
+
+test('lib: a process can end right after stop() and stopAll()', { skip }, async (t) => {
+    // Node on Windows aborts when it ends with a socket still closing
+    for (const last of ['await session.stop()', 'await manager.stopAll()']) {
+        await t.test(last, () => {
+            const script = `import { SessionManager } from ${JSON.stringify(new URL('../../dist/lib/index.js', import.meta.url).href)};
+                const manager = new SessionManager({ busyHelper: false, logLevel: 'silent' });
+                const session = await manager.createSession({ rHome: ${JSON.stringify(R_HOME)} });
+                ${last}; process.exit(7);`;
+            const { status, stderr } = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 30_000 });
+            assert.strictEqual(status, 7, stderr);
+        });
+    }
 });
 
 test('lib: a runtime that was not named, and a Shiny app', { skip }, async (t) => {

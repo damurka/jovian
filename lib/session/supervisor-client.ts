@@ -18,7 +18,7 @@ export interface SessionConnectionInfo {
     sessionId: string;
     httpBase: string;
     wsBase: string;
-    /** The supervisor's access token -- sent with every request (see supervisorHeaders()). */
+    /** The supervisor's access token -- sent with every request. */
     token: string;
 }
 
@@ -34,7 +34,7 @@ interface CreateSessionResponse {
 
 // Pulled out as its own pure function (rather than inlined in createSession/
 // restartSession) so the exact shape sent to the supervisor's POST /sessions
-// and .../restart bodies is unit-testable without mocking fetch() or
+// and .../restart bodies is unit-testable without a supervisor or
 // spawning a real supervisor process. Undefined fields are dropped by
 // JSON.stringify() (e.g. rHome for a 'python' session), so passing every
 // field unconditionally is harmless -- session_registry.cpp's
@@ -80,11 +80,6 @@ export interface SupervisorEndpoint {
     token: string;
     /** The supervisor's process id. */
     pid: number;
-}
-
-/** The HTTP headers every request to the supervisor carries. */
-export function supervisorHeaders(token: string, extra: Record<string, string> = {}): Record<string, string> {
-    return token ? { authorization: `Bearer ${token}`, ...extra } : extra;
 }
 
 /** A session's WebSocket URL, with the token (Node's WebSocket cannot send headers). */
@@ -282,23 +277,8 @@ export class SupervisorClient {
     }
 
     // Whether a recorded supervisor is still there and takes its token.
-    private async answers(endpoint: SupervisorEndpoint): Promise<boolean> {
-        // A timer cleared as soon as it answers (not AbortSignal.timeout(),
-        // whose timer outlives the request: a process exiting with it pending
-        // trips an assertion in Node on Windows).
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 3000);
-        try {
-            const res = await fetch(`${endpoint.httpBase}/sessions`, {
-                headers: supervisorHeaders(endpoint.token),
-                signal: controller.signal
-            });
-            return res.ok;
-        } catch {
-            return false;
-        } finally {
-            clearTimeout(timer);
-        }
+    private answers(endpoint: SupervisorEndpoint): Promise<boolean> {
+        return supervisorRequest(endpoint, 'GET', '/sessions', undefined, 3000).then(({ status }) => status === 200, () => false);
     }
 
     private spawnSupervisor(): Promise<SupervisorEndpoint> {
@@ -404,11 +384,9 @@ export class SupervisorClient {
     /** Every session the supervisor has (all of them: it does not know which client created which). */
     async listSessions(): Promise<SupervisorSessionInfo[]> {
         const endpoint = await this.endpoint();
-        const res = await fetch(`${endpoint.httpBase}/sessions`, { headers: supervisorHeaders(endpoint.token) });
-        if (!res.ok) {
-            throw new Error(`Could not list the supervisor's sessions (HTTP ${res.status})`);
-        }
-        return ((await res.json()) as { sessions: SupervisorSessionInfo[] }).sessions;
+        const { status, body } = await supervisorRequest(endpoint, 'GET', '/sessions');
+        if (status !== 200) throw new Error(`Could not list the supervisor's sessions (HTTP ${status})`);
+        return (body as { sessions: SupervisorSessionInfo[] }).sessions;
     }
 
     /** Connection details for a session that already exists in the supervisor. */
@@ -419,8 +397,7 @@ export class SupervisorClient {
 
     async stopSession(info: SessionConnectionInfo): Promise<void> {
         try {
-            const res = await fetch(`${info.httpBase}/sessions/${info.sessionId}`, { method: 'DELETE', headers: supervisorHeaders(info.token) });
-            await res.arrayBuffer(); // read to the end, so no request is left in flight
+            await supervisorRequest(info, 'DELETE', `/sessions/${info.sessionId}`);
         } catch (error) {
             this.logger.warn(`Failed to gracefully stop session ${info.sessionId} via supervisor`, error);
         }
@@ -441,14 +418,10 @@ export class SupervisorClient {
      * close this session and create a new one just to pick a different R.
      */
     async restartSession(info: SessionConnectionInfo, options?: Partial<EngineOptions>): Promise<Partial<EngineOptions>> {
-        const res = await fetch(`${info.httpBase}/sessions/${info.sessionId}/restart`, {
-            method: 'POST',
-            headers: supervisorHeaders(info.token, options ? { 'content-type': 'application/json' } : {}),
-            ...(options ? { body: JSON.stringify(this.sessionBody(options)) } : {})
-        });
-        const body = await res.json() as CreateSessionResponse;
-        if (!res.ok || !body.sessionId) {
-            throw new Error(body.error ?? `Supervisor failed to restart session ${info.sessionId} (HTTP ${res.status})`);
+        const answer = await supervisorRequest(info, 'POST', `/sessions/${info.sessionId}/restart`, options && this.sessionBody(options));
+        const body = answer.body as CreateSessionResponse | undefined;
+        if (answer.status !== 200 || !body?.sessionId) {
+            throw new Error(body?.error ?? `Supervisor failed to restart session ${info.sessionId} (HTTP ${answer.status})`);
         }
         return givenOptions(body.options);
     }
@@ -476,8 +449,7 @@ export class SupervisorClient {
         const endpoint = readSupervisorState(this.persistent.stateFile) ?? (this.readyPromise ? await this.readyPromise.catch(() => undefined) : undefined);
         if (endpoint) {
             try {
-                const res = await fetch(`${endpoint.httpBase}/shutdown`, { method: 'POST', headers: supervisorHeaders(endpoint.token) });
-                await res.arrayBuffer();
+                await supervisorRequest(endpoint, 'POST', '/shutdown');
             } catch (error) {
                 this.logger.warn('Could not ask the supervisor to shut down', error);
             }

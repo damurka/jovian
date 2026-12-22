@@ -15,6 +15,7 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <mstcpip.h>
 #else
 #include <fcntl.h>
 #include <netdb.h>
@@ -58,6 +59,10 @@ namespace themisto
 #ifdef _WIN32
                 u_long on = 1;
                 ioctlsocket(s, FIONBIO, &on);
+                // Windows tries a refused connection again for two seconds before it says so. Not here (nor in Node).
+                TCP_INITIAL_RTO_PARAMETERS once{ TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS };
+                DWORD bytes = 0;
+                WSAIoctl(s, SIO_TCP_INITIAL_RTO, &once, sizeof(once), nullptr, 0, &bytes, nullptr, nullptr);
 #else
                 fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK);
                 if (s >= FD_SETSIZE)
@@ -72,8 +77,10 @@ namespace themisto
                     fd_set writable;
                     FD_ZERO(&writable);
                     FD_SET(s, &writable);
+                    // (Windows tells of a refused connection only here)
+                    fd_set refused = writable;
                     timeval wait{ 0, 250'000 };
-                    if (::select(static_cast<int>(s) + 1, nullptr, &writable, nullptr, &wait) > 0)
+                    if (::select(static_cast<int>(s) + 1, nullptr, &writable, &refused, &wait) > 0 && FD_ISSET(s, &writable))
                     {
                         int error = 1;
                         socklen_t size = sizeof(error);
@@ -206,7 +213,7 @@ namespace themisto
                         throw CallError(504, "Timed out waiting for " + where + " to accept connections", "Timeout");
                     }
                     if (registry.stopping()) throw CallError(503, "The supervisor is stopping", kCancelled);
-                    app->changed.wait_for(lock, 100ms, [&] { return app->ended; });
+                    app->changed.wait_for(lock, 20ms, [&] { return app->ended; });
                     if (app->ended) break;
                 }
                 const std::string why = app->end.value("error", "");

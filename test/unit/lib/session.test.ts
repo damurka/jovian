@@ -10,6 +10,8 @@ class FakeWebSocket {
     url: string;
     sent: string[] = [];
     closed = false;
+    static readonly CLOSED = 3;
+    get readyState(): number { return this.closed ? 3 : 1; }
     private listeners = new Map<string, Set<(event: any) => void>>();
 
     constructor(url: string) {

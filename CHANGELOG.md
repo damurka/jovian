@@ -25,6 +25,9 @@ Versions come from tags (`docs/releasing.md`); the newest is first.
 - **JupyterHub** (`--jupyterhub`): Themisto as a hub user's server, with the hub's login.
 - A supervisor told to stop when idle (`persistent`) no longer stops while a kernel is at work.
 - A restarting session stays listed, instead of being gone for a moment.
+- **Stopping a session takes about 30 ms instead of 115:** the supervisor notices at once that the kernel has ended, and its heartbeat no longer sleeps through being told to stop.
+- **`createShiny()` returns about 100 ms sooner** (about 160 ms, now 55, with shiny loaded): the supervisor sees at once whether the app takes connections yet.
+- A process that ends with `process.exit()` right after `stop()` or `stopAll()` no longer aborts on Windows (`Assertion failed: !(handle->flags & UV_HANDLE_CLOSING)`), a fault of Node's that `fetch()` could set off: the library no longer uses it.
 - **An `execute()` the supervisor cannot send rejects at once**, with the reason: the session is gone (`session not found`), or an option has the wrong type (`invalid execute frame: …`). It used to wait out its timeout, or forever with `timeout: 0`, holding up every cell queued behind it.
 
 ## 0.2.11 (6 October 2026)

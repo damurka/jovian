@@ -1,4 +1,4 @@
-// The supervisor's HTTP API, for what can take long: a session that waits for an install, an install itself. With node:http, not fetch(), which gives up on an answer after five minutes.
+// The supervisor's HTTP API. With node:http, not fetch(): that gives up on an answer after five minutes, and its parser is WebAssembly, which Node (24, on Windows) may still be optimising when a process ends right after stopAll(): it then aborts.
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 
 /** Where the supervisor listens, and its access token. */
@@ -7,7 +7,7 @@ export interface SupervisorAddress {
     token: string;
 }
 
-function send(address: SupervisorAddress, method: string, path: string, body?: unknown): Promise<IncomingMessage> {
+function send(address: SupervisorAddress, method: string, path: string, body?: unknown, timeout?: number): Promise<IncomingMessage> {
     return new Promise((resolve, reject) => {
         const text = body === undefined ? undefined : JSON.stringify(body);
         const request = httpRequest(address.httpBase + path, {
@@ -19,6 +19,7 @@ function send(address: SupervisorAddress, method: string, path: string, body?: u
             }
         }, resolve);
         request.once('error', reject);
+        if (timeout) request.setTimeout(timeout, () => request.destroy(new Error(`No answer within ${timeout} ms`)));
         request.end(text);
     });
 }
@@ -39,8 +40,8 @@ function parsed(text: string): any {
 }
 
 /** A request and its JSON answer, whatever its status; `body` is undefined when there is none. */
-export async function supervisorRequest(address: SupervisorAddress, method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> {
-    const response = await send(address, method, path, body);
+export async function supervisorRequest(address: SupervisorAddress, method: string, path: string, body?: unknown, timeout?: number): Promise<{ status: number; body: any }> {
+    const response = await send(address, method, path, body, timeout);
     return { status: response.statusCode ?? 0, body: parsed(await textOf(response)) };
 }
 

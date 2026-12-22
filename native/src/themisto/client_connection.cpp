@@ -118,7 +118,9 @@ namespace themisto
             break;
         case SessionEvent::Stopped:
             m_outbox->push(textFrame(json{ { "type", "kernelExit" }, { "reason", detail } }.dump()));
-            m_outbox->finish(kNormalClosure, detail);
+            // No reason (the frame has it): ixwebsocket hangs up at once only when the client answers with the same one,
+            // and most, Node's among them, answer with the code alone. It would wait 300 ms.
+            m_outbox->finish(kNormalClosure, "");
             break;
         }
     }

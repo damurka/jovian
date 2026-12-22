@@ -35,7 +35,8 @@ import { StreamHandler } from '../handlers/stream-handler.js';
 import { ResultHandler } from '../handlers/result-handler.js';
 import { ErrorHandler } from '../handlers/error-handler.js';
 import { DisplayHandler } from '../handlers/display-handler.js';
-import { SupervisorClient, sessionSocketUrl, givenOptions, supervisorHeaders, withUsed, type SessionConnectionInfo, type SupervisorSessionInfo } from './supervisor-client.js';
+import { SupervisorClient, sessionSocketUrl, givenOptions, withUsed, type SessionConnectionInfo, type SupervisorSessionInfo } from './supervisor-client.js';
+import { supervisorRequest } from './supervisor-http.js';
 import { HistoryCopy, type RecordedExecution } from './history.js';
 import { homedir } from 'os';
 import { join as joinPath, resolve as resolvePath } from 'path';
@@ -849,11 +850,9 @@ export class Session extends EventEmitter {
      * kernelInfo(), which would wait for the running code to finish.
      */
     async status(): Promise<SessionStatusInfo> {
-        const res = await fetch(`${this.info.httpBase}/sessions/${this.info.sessionId}`, { headers: supervisorHeaders(this.info.token) });
-        if (!res.ok) {
-            throw new Error(`Could not read the status of session ${this.info.sessionId} (HTTP ${res.status})`);
-        }
-        return await res.json() as SessionStatusInfo;
+        const { status, body } = await supervisorRequest(this.info, 'GET', `/sessions/${this.info.sessionId}`);
+        if (status !== 200) throw new Error(`Could not read the status of session ${this.info.sessionId} (HTTP ${status})`);
+        return body as SessionStatusInfo;
     }
 
     /**
@@ -1042,7 +1041,7 @@ export class Session extends EventEmitter {
         } finally {
             await shutdownReply(SHUTDOWN_REPLY_WAIT_MS);
         }
-        this.ws?.close();
+        await this.closeSocket();
         this.emit('stopped');
     }
 
@@ -1056,10 +1055,14 @@ export class Session extends EventEmitter {
         this.stopped = true;
         this.rejectWaiting();
         this.rejectPendingRequests(new Error('Session was disconnected'));
+        return this.closeSocket();
+    }
+
+    // Resolves once the socket has really closed: a process that exits
+    // with it still closing trips an assertion in Node on Windows.
+    private closeSocket(): Promise<void> {
         const ws = this.ws;
         if (!ws || ws.readyState === WebSocket.CLOSED) return Promise.resolve();
-        // Resolves once the socket has really closed: a process that exits
-        // with it still closing trips an assertion in Node on Windows.
         return new Promise((resolve) => {
             const done = () => { clearTimeout(timer); resolve(); };
             const timer = setTimeout(done, 2000);

@@ -1138,9 +1138,11 @@ namespace themisto
         // window is the normal path for it, not a sign anything's wrong.
         // A kernel that answered the request is ending on its own (saving, closing what it had open): it gets
         // up to 10 s more; one that did not answer within 2 s is stuck and gets no more.
-        for (int i = 0; session->process && session->process->isAlive() && (i < 20 || (session->answeredShutdown && i < 120)); ++i)
+        const auto asked = std::chrono::steady_clock::now();
+        while (session->process && session->process->isAlive() &&
+               std::chrono::steady_clock::now() - asked < std::chrono::seconds(session->answeredShutdown ? 12 : 2))
         {
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
 
         // Stop and join the poll thread *before* tearing down the client:

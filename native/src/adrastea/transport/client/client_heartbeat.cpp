@@ -75,11 +75,7 @@ namespace adrastea
 
             if (items[1].revents & ZMQ_POLLIN)
             {
-                // stop message
-                zmq::multipart_t wire_msg;
-                wire_msg.recv(m_controller);
-                wire_msg.send(m_controller);
-                m_requestStop = true;
+                answerStop();
             }
 
             return gotAnswer;
@@ -89,6 +85,22 @@ namespace adrastea
             std::cerr << e.what() << std::endl;
         }
         return false;
+    }
+
+    void ClientHeartbeat::answerStop()
+    {
+        zmq::multipart_t wire_msg;
+        wire_msg.recv(m_controller);
+        wire_msg.send(m_controller);
+        m_requestStop = true;
+    }
+
+    void ClientHeartbeat::pause(std::chrono::milliseconds time)
+    {
+        if (m_requestStop) return;
+        zmq::pollitem_t item = { m_controller, 0, ZMQ_POLLIN, 0 };
+        zmq::poll(&item, 1, time);
+        if (item.revents & ZMQ_POLLIN) answerStop();
     }
 
     HeartbeatStatus ClientHeartbeat::status() const
@@ -171,7 +183,15 @@ namespace adrastea
             {
                 std::cerr << "[Heartbeat Error]: "<< e.what() << std::endl;
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            try
+            {
+                pause(std::chrono::milliseconds(100));
+            }
+            catch (std::exception& e)
+            {
+                std::cerr << "[Heartbeat Error]: "<< e.what() << std::endl;
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
         }
     }
 }
