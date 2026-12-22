@@ -163,6 +163,19 @@ namespace themisto
         if (options.withErrors) posix_spawn_file_actions_adddup2(&actions, ends[1], 2);
         else posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
 
+        // None of our sockets, as for kernels (kernel_process.cpp): an install can take minutes.
+        const posix_spawnattr_t* how = nullptr;
+#if defined(__APPLE__)
+        posix_spawnattr_t attributes;
+        posix_spawnattr_init(&attributes);
+        posix_spawnattr_setflags(&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT);
+        how = &attributes;
+#elif defined(__GLIBC__)
+#if __GLIBC_PREREQ(2, 34)
+        posix_spawn_file_actions_addclosefrom_np(&actions, 3);
+#endif
+#endif
+
         const std::string path = executable.string();
         std::vector<char*> argv = { const_cast<char*>(path.c_str()) };
         for (const std::string& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
@@ -180,8 +193,11 @@ namespace themisto
         envp.push_back(nullptr);
 
         pid_t pid = 0;
-        result.started = posix_spawn(&pid, path.c_str(), &actions, nullptr, argv.data(), envp.data()) == 0;
+        result.started = posix_spawn(&pid, path.c_str(), &actions, how, argv.data(), envp.data()) == 0;
         posix_spawn_file_actions_destroy(&actions);
+#ifdef __APPLE__
+        posix_spawnattr_destroy(&attributes);
+#endif
         close(ends[1]);
         lock.unlock();
 

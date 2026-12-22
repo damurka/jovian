@@ -33,15 +33,24 @@ namespace themisto
             std::string servicePrefix;     // _SERVICE_PREFIX: "/user/ada/"
             std::string serviceUrl;        // _SERVICE_URL: "http://127.0.0.1:51234/user/ada/", where to listen
             std::string serverName;        // _SERVER_NAME: "" for the user's default server
+            std::chrono::seconds activityInterval{ 300 }; // _ACTIVITY_INTERVAL: how often to report; not set by the hub itself
             // _OAUTH_ACCESS_SCOPES: any of these lets a user in
             std::vector<std::string> accessScopes;
         };
         // Throws std::runtime_error naming the variable that is missing.
         static Settings settingsFromEnvironment();
 
+        // The cookie that says which login at the hub a browser's requests belong to; every server of the hub's gets it.
+        static constexpr const char* kSessionCookie = "jupyterhub-session-id";
+
         explicit JupyterHub(Settings settings);
 
         const Settings& settings() const { return m_settings; }
+
+        // The hub's version, which a server says it works with (else the hub warns that it is too old); "" when the hub
+        // could not be asked. Asked for once, before anything is served.
+        void askVersion();
+        const std::string& version() const { return m_version; }
 
         // Asks the hub whose token it is and whether they may use this server; an answer is kept for five minutes.
         std::optional<Identity> fromToken(const std::string& token) override;
@@ -65,6 +74,7 @@ namespace themisto
         };
 
         const Settings m_settings;
+        std::string m_version;
         std::mutex m_mutex;
         std::map<std::string, Answer> m_answers;
     };

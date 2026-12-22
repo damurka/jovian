@@ -123,6 +123,7 @@ namespace themisto
 
     HttpApi::HandlerResponse HttpApi::admit(const httplib::Request& req, httplib::Response& res)
     {
+        if (m_options.hub && !m_options.hub->version().empty()) res.set_header("X-JupyterHub-Version", m_options.hub->version());
         const std::string origin = req.get_header_value("Origin");
         const std::string host = req.get_header_value("Host");
         if (!origin.empty())
@@ -205,6 +206,7 @@ namespace themisto
         if (!(harmless && origin.empty()) && !m_options.origins.trusts(origin, req.get_header_value("Host"))) return std::nullopt;
         auto login = m_logins.find(*value);
         if (!login) return std::nullopt;
+        if (!login->hubSession.empty() && cookieValue(req.get_header_value("Cookie"), JupyterHub::kSessionCookie) != login->hubSession) return std::nullopt;
         // the hub may have logged the user out, or taken their access away, since
         if (!login->hubToken.empty()) return m_options.hub ? m_options.hub->fromToken(login->hubToken) : std::nullopt;
         return login->identity;
@@ -332,7 +334,7 @@ namespace themisto
             auto token = m_options.hub->tokenForCode(req.get_param_value("code"));
             auto identity = token ? m_options.hub->fromToken(*token) : std::nullopt;
             if (!identity) return sendPage(res, 403, "<p>JupyterHub does not let you use this server.</p>");
-            res.set_header("Set-Cookie", cookie(req, cookieName(), m_logins.add({ *identity, *token })));
+            res.set_header("Set-Cookie", cookie(req, cookieName(), m_logins.add({ *identity, *token, cookieValue(req.get_header_value("Cookie"), JupyterHub::kSessionCookie).value_or("") })));
             res.set_header("Set-Cookie", cookie(req, stateCookie, ""));
             res.set_redirect(localRedirect(percentDecode(state.substr(state.find('.') + 1)), m_options.base));
         });

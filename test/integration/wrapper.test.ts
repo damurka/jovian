@@ -29,6 +29,8 @@ test('a client with nothing but frames', { skip }, async (t) => {
         a.send({ type: 'ask', id: 'vars', what: 'variables' });
         a.send(execute('a2', 'x <- x + 1; x', { userExpressions: { y: 'x * 2' } }));
         await a.waitFor((frame) => frame.parent_msg_id === 'a1');
+        // (nothing says which of two connections is read first: a's are in the queue by then, and a1 is still running)
+        await new Promise((resolve) => setTimeout(resolve, 200));
         b.send(execute('b1', 'cat(x)'));
         const second = await ended(a, 'a2');
         assert.strictEqual(second.status, 'ok');

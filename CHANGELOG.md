@@ -29,6 +29,9 @@ Versions come from tags (`docs/releasing.md`); the newest is first.
 - **History on disk** (`history`, `--history-dir`), for sessions that are gone: `manager.savedHistories()`. Off by default.
 - **The list of variables is remembered** until something runs, so asking again costs the kernel nothing.
 - **JupyterHub** (`--jupyterhub`): Themisto as a hub user's server, with the hub's login.
+- **On Linux and macOS, stopping Themisto with a signal** (Ctrl+C, `kill`, systemd, Docker, JupyterHub) stops its kernels first, properly; they used to be left running. On Linux they also end when Themisto is killed, as they do on Windows.
+- **On Linux and macOS, kernels and installs no longer inherit the supervisor's sockets:** a connection it closed could stay open, its client waiting, for as long as a kernel started since was running.
+- The supervisor tries another port when the one it chose for its WebSockets is taken in the meantime; it used to fail to start.
 - A supervisor told to stop when idle (`persistent`) no longer stops while a kernel is at work.
 - A restarting session stays listed, instead of being gone for a moment.
 - **Stopping a session takes about 30 ms instead of 115:** the supervisor notices at once that the kernel has ended, and its heartbeat no longer sleeps through being told to stop.

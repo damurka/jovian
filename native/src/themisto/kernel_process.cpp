@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <system_error>
 #include <vector>
+#include <algorithm>
 #include <condition_variable>
 #include <mutex>
 
@@ -28,6 +29,13 @@
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <functional>
+#include <future>
+#include <thread>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#endif
 #endif
 
 namespace themisto
@@ -53,6 +61,64 @@ namespace themisto
 
     namespace
     {
+#ifndef _WIN32
+        // A program we start gets our standard streams and nothing else. With the sockets it would get too, a connection
+        // we close stays open for as long as it lives, and so does our port once we have ended.
+        // (Called between fork() and exec(), where little else than system calls may be used.)
+        void closeOnExec()
+        {
+#if defined(__linux__) && defined(SYS_close_range)
+            constexpr unsigned closeRangeCloexec = 4; // CLOSE_RANGE_CLOEXEC: Linux 5.11
+            if (syscall(SYS_close_range, 3u, ~0u, closeRangeCloexec) == 0) return;
+#endif
+            const long most = sysconf(_SC_OPEN_MAX);
+            const int end = most < 0 ? 65536 : static_cast<int>(std::min(most, 65536L));
+            for (int fd = 3; fd < end; ++fd) fcntl(fd, F_SETFD, FD_CLOEXEC);
+        }
+#endif
+
+#ifdef __linux__
+        // "Ends when its parent does" (PR_SET_PDEATHSIG) means the thread that forked it, and the ones that serve requests
+        // come and go: kernels are started by one that stays.
+        class SpawningThread
+        {
+        public:
+            static void run(const std::function<void()>& start)
+            {
+                static SpawningThread& thread = *new SpawningThread; // (never destroyed: it has to be the last to go)
+                std::packaged_task<void()> task(start);
+                auto done = task.get_future();
+                {
+                    std::lock_guard<std::mutex> lock(thread.m_mutex);
+                    thread.m_tasks.push_back(&task);
+                }
+                thread.m_changed.notify_one();
+                done.get(); // throws what `start` threw
+            }
+
+        private:
+            SpawningThread()
+            {
+                std::thread([this] {
+                    std::unique_lock<std::mutex> lock(m_mutex);
+                    for (;;)
+                    {
+                        m_changed.wait(lock, [this] { return !m_tasks.empty(); });
+                        std::packaged_task<void()> task = std::move(*m_tasks.front());
+                        m_tasks.erase(m_tasks.begin());
+                        lock.unlock();
+                        task();
+                        lock.lock();
+                    }
+                }).detach();
+            }
+
+            std::mutex m_mutex;
+            std::condition_variable m_changed;
+            std::vector<std::packaged_task<void()>*> m_tasks;
+        };
+#endif
+
         std::string quoteArg(const std::string& value)
         {
             // Minimal Windows-style quoting -- arguments here are always
@@ -605,6 +671,18 @@ namespace themisto
     void KernelProcess::start()
     {
         validateWorkingDirectory(m_options.workingDirectory);
+#ifdef __linux__
+        SpawningThread::run([this] { spawn(); });
+#else
+        spawn();
+#endif
+    }
+
+    void KernelProcess::spawn()
+    {
+#ifdef __linux__
+        const pid_t supervisor = getpid();
+#endif
         std::vector<std::string> argStorage = { m_options.kernelExePath };
         for (const auto& arg : commandArguments(m_options))
         {
@@ -658,11 +736,14 @@ namespace themisto
         }
         if (pid == 0)
         {
-            close(pipeFds[0]);
-            close(execStatusFds[0]);
+#ifdef __linux__
+            // Ends with us, however we end, as the job object sees to on Windows. (We may have ended already.)
+            prctl(PR_SET_PDEATHSIG, SIGKILL);
+            if (getppid() != supervisor) _exit(127);
+#endif
+            closeOnExec();
             dup2(pipeFds[1], STDOUT_FILENO);
             dup2(pipeFds[1], STDERR_FILENO);
-            close(pipeFds[1]);
 
             // Real, reproduced CI failure this fixes: elara dlopen()s
             // libR.so by its full path directly (r_dynlib.cpp), which needs
@@ -764,7 +845,8 @@ namespace themisto
             // 0 < n < sizeof(int) bytes, still != 0), just possibly without
             // a decodable errno -- still strictly better than reporting
             // success.
-            (void)write(execStatusFds[1], &execErrno, sizeof(execErrno));
+            const ssize_t ignored = write(execStatusFds[1], &execErrno, sizeof(execErrno));
+            (void)ignored;
             _exit(127);
         }
 

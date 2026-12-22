@@ -92,6 +92,8 @@ namespace themisto
             Identity identity;
             // JupyterHub's token for this user, asked about again as time goes; empty for our own logins.
             std::string hubToken;
+            // The browser's login at the hub it came with: logging out there, which ends that one, ends this one too.
+            std::string hubSession;
         };
         static constexpr std::chrono::hours kLifetime{ 12 };
 

@@ -70,6 +70,10 @@ namespace themisto
         settings.hubHost = env("JUPYTERHUB_HOST", "");
         settings.hubBaseUrl = env("JUPYTERHUB_BASE_URL", "/");
         settings.serverName = env("JUPYTERHUB_SERVER_NAME", "");
+        if (const long seconds = std::atol(env("JUPYTERHUB_ACTIVITY_INTERVAL", "300").c_str()); seconds > 0)
+        {
+            settings.activityInterval = std::chrono::seconds(seconds);
+        }
         const json scopes = json::parse(env("JUPYTERHUB_OAUTH_ACCESS_SCOPES", "[]"), nullptr, false);
         if (scopes.is_array())
         {
@@ -89,6 +93,15 @@ namespace themisto
     JupyterHub::JupyterHub(Settings settings) : m_settings(std::move(settings))
     {
         splitUrl(m_settings.apiUrl); // throws now rather than at the first request
+    }
+
+    void JupyterHub::askVersion()
+    {
+        const Url url = splitUrl(m_settings.apiUrl);
+        auto client = clientFor(url);
+        client.set_connection_timeout(3);
+        client.set_read_timeout(3);
+        if (auto response = client.Get(url.path + "/")) m_version = response->get_header_value("X-JupyterHub-Version");
     }
 
     bool JupyterHub::allowed(const json& user, const std::vector<std::string>& required)

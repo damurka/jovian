@@ -37,6 +37,16 @@ namespace
         std::map<std::string, std::string> refused; // by id: why it can't be sent
         std::unique_ptr<CellQueue> queue;
 
+        // (before start(), which uses it: what it returns has to be known there)
+        template <class F>
+        auto note(F f)
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            auto result = f();
+            changed.notify_all();
+            return result;
+        }
+
         void start(std::size_t size = 100, CellQueue::Timing timing = { 60ms, 80ms })
         {
             CellQueue::Outside outside;
@@ -51,14 +61,6 @@ namespace
         void SetUp() override { start(); }
         void TearDown() override { queue.reset(); }
 
-        template <class F>
-        auto note(F f)
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            auto result = f();
-            changed.notify_all();
-            return result;
-        }
         bool until(const std::function<bool()>& condition, std::chrono::milliseconds atMost = 3s)
         {
             std::unique_lock<std::mutex> lock(mutex);

@@ -50,7 +50,7 @@ test('a session gets a warm R, like any other but for the wait', { skip }, async
     // the ones that must not get it: another way to start, or a folder R reads at the start
     await pause(3500);
     const profile = temporaryFolder();
-    writeFileSync(join(profile, '.Rprofile'), 'fromProfile <- 42');
+    writeFileSync(join(profile, '.Rprofile'), 'fromProfile <- 42\n');
     assert.strictEqual(await printed(server, (await create(server, { workingDirectory: profile })).id, 'cat(fromProfile)'), '42');
     const refused = await server.fetch('/sessions', { method: 'POST', body: JSON.stringify({ kernelType: 'r', rHome: R_HOME, workingDirectory: join(folder, 'none') }) });
     assert.strictEqual(refused.status, 500);

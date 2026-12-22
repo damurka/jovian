@@ -12,10 +12,12 @@
 // already used for the old IPC-based worker (see the workerReady message it
 // used to wait for), just via stdout instead of Node IPC since this process
 // isn't a Node child anymore.
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <mutex>
 #include <future>
 #include <iostream>
@@ -28,6 +30,12 @@
 #include <tuple>
 #include <unordered_map>
 #include <vector>
+
+#ifndef _WIN32
+#include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include "adrastea/json.hpp"
 
@@ -124,6 +132,7 @@ namespace
         {
             if (noAuth) throw std::invalid_argument("--no-auth can't be used with --jupyterhub");
             options.hub = std::make_shared<themisto::JupyterHub>(themisto::JupyterHub::settingsFromEnvironment());
+            options.hub->askVersion();
             const auto& hub = options.hub->settings();
             options.authenticators.push_back(options.hub);
             options.base = themisto::percentDecode(hub.servicePrefix);
@@ -177,6 +186,39 @@ namespace
         return options;
     }
 }
+
+#ifndef _WIN32
+namespace
+{
+    int stopPipe[2] = { -1, -1 };
+
+    // Being asked to stop (JupyterHub's way, systemd's, docker's, Ctrl+C) stops the sessions first, as POST /shutdown does.
+    void stopOnSignals(const std::function<void()>& stop)
+    {
+        if (pipe(stopPipe) != 0) return;
+        for (const int end : stopPipe) fcntl(end, F_SETFD, FD_CLOEXEC);
+        struct sigaction action{};
+        action.sa_handler = [](int) {
+            const int before = errno;
+            const ssize_t ignored = write(stopPipe[1], "x", 1); // (little else may be done here)
+            (void)ignored;
+            errno = before;
+        };
+        action.sa_flags = SA_RESTART;
+        for (const int number : { SIGINT, SIGTERM, SIGHUP })
+        {
+            struct sigaction before{};
+            // (one that is ignored, by nohup, stays so)
+            if (sigaction(number, nullptr, &before) == 0 && before.sa_handler != SIG_IGN) sigaction(number, &action, nullptr);
+        }
+        std::thread([stop] {
+            char asked;
+            while (read(stopPipe[0], &asked, 1) < 0 && errno == EINTR) {}
+            stop();
+        }).detach();
+    }
+}
+#endif
 
 int main(int argc, char* argv[])
 {
@@ -374,13 +416,17 @@ int main(int argc, char* argv[])
     std::mutex shutdownMutex;
     std::condition_variable shutdownCv;
     bool shutdownRequested = false;
-    httpApi.onShutdownRequested([&]() {
+    const auto requestShutdown = [&]() {
         {
             std::lock_guard<std::mutex> lock(shutdownMutex);
             shutdownRequested = true;
         }
         shutdownCv.notify_all();
-    });
+    };
+    httpApi.onShutdownRequested(requestShutdown);
+#ifndef _WIN32
+    stopOnSignals(requestShutdown);
+#endif
     int httpPort = 0;
     try
     {
@@ -418,15 +464,16 @@ int main(int argc, char* argv[])
     {
         std::unique_lock<std::mutex> lock(shutdownMutex);
         auto nextReport = std::chrono::steady_clock::now();
+        const std::chrono::seconds reportInterval = hub ? hub->settings().activityInterval : std::chrono::seconds(300);
         for (;;)
         {
-            shutdownCv.wait_for(lock, std::chrono::seconds(5), [&] { return shutdownRequested; });
+            shutdownCv.wait_for(lock, std::min<std::chrono::seconds>(reportInterval, std::chrono::seconds(5)), [&] { return shutdownRequested; });
             if (shutdownRequested) break;
             if (hub && std::chrono::steady_clock::now() >= nextReport)
             {
-                // Every five minutes, as jupyterhub-singleuser does. On a thread of its own: the hub may be slow to
+                // Every five minutes unless told otherwise, as jupyterhub-singleuser does. On a thread of its own: the hub may be slow to
                 // answer. A kernel at work counts as activity, or a long cell would be stopped under its user.
-                nextReport = std::chrono::steady_clock::now() + std::chrono::minutes(5);
+                nextReport = std::chrono::steady_clock::now() + reportInterval;
                 const auto now = std::chrono::system_clock::now();
                 const auto lastActivity = registry.anyBusy() ? now : now - std::chrono::milliseconds(activity.idleMs());
                 std::thread([hub, lastActivity]() {

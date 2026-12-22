@@ -85,9 +85,15 @@ Make `themisto --jupyterhub` the command the hub starts for each user:
 c.Spawner.cmd = ['/path/to/themisto', '--jupyterhub']
 ```
 
-Themisto takes its address, its path and its secrets from the environment JupyterHub sets. People log in through the hub, only tokens the hub knows are accepted, and only for users the hub lets into that server. It tells the hub every five minutes when it was last used, a running cell counting as use, so the hub can stop idle servers.
+Themisto takes its address, its path and its secrets from the environment JupyterHub sets. People log in through the hub, only tokens the hub knows are accepted, and only for users the hub lets into that server. It tells the hub every five minutes when it was last used, a running cell counting as use, so the hub can stop idle servers (`JUPYTERHUB_ACTIVITY_INTERVAL`, in seconds, in `c.Spawner.environment` changes how often). Logging out at the hub logs that browser out of Themisto too.
+
+When the hub stops the server, the kernels are asked to end as in `stop()`; one still running code is ended after about three seconds. Checked with JupyterHub 6.3 on Linux, with its own proxy, its idle culler, named servers and a restart of the hub.
 
 Requires JupyterHub 3 or newer. Not supported: `internal_ssl`, and access given to a group (`access:servers!group=`).
+
+## Stopping it
+
+`POST /shutdown`, or on Linux and macOS a `SIGTERM`, `SIGINT` (Ctrl+C) or `SIGHUP` (systemd's, Docker's and JupyterHub's way), stops every session and then Themisto. If Themisto is killed outright, its kernels end with it on Windows and Linux; on macOS they are left running.
 
 ## Limits
 

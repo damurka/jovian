@@ -109,6 +109,7 @@ namespace themisto
         void endOutputPump();
 
 #ifndef _WIN32
+        void spawn();
         // Wraps waitpid(m_processId, ...), caching the result the first
         // time it successfully reaps the child. POSIX only allows a
         // zombie's exit status to be retrieved once -- isAlive(),

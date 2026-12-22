@@ -56,8 +56,16 @@ namespace themisto
         // one explicitly instead, the same way ZMQ ports are already picked
         // elsewhere in this codebase (see findFreePort() usage in
         // elara.cpp/engine.cpp).
-        int port = std::stoi(adrastea::findFreePort());
-        m_server = std::make_unique<ix::WebSocketServer>(port, "127.0.0.1");
+        // Another process can take it before it is bound here: then another is tried.
+        int port = 0;
+        for (int attempt = 1;; ++attempt)
+        {
+            port = std::stoi(adrastea::findFreePort());
+            m_server = std::make_unique<ix::WebSocketServer>(port, "127.0.0.1");
+            const auto bound = m_server->listen();
+            if (bound.first) break;
+            if (attempt == 20) throw std::runtime_error("Failed to bind WebSocket server: " + bound.second);
+        }
         // No compression: the client is on this machine, so there is no network to spare, and deflating a large
         // message cost far more than sending it (a 4 MB page of numbers: 650 ms of the 740 ms the request took).
         m_server->disablePerMessageDeflate();
@@ -146,11 +154,6 @@ namespace themisto
                     });
             });
 
-        auto result = m_server->listen();
-        if (!result.first)
-        {
-            throw std::runtime_error("Failed to bind WebSocket server: " + result.second);
-        }
         m_server->start();
         return port;
     }

@@ -234,7 +234,7 @@ test('as a JupyterHub user\'s server', { skip }, async (t) => {
         let body = '';
         request.on('data', (chunk) => (body += chunk));
         request.on('end', () => {
-            const answer = (status: number, json: object) => response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(json));
+            const answer = (status: number, json: object) => response.writeHead(status, { 'content-type': 'application/json', 'x-jupyterhub-version': '5.0.0' }).end(JSON.stringify(json));
             const token = request.headers.authorization?.replace('token ', '') ?? '';
             if (request.url === '/hub/api/user') return users[token] ? answer(200, users[token]) : answer(403, {});
             if (request.url === '/hub/api/oauth2/token') {
@@ -286,13 +286,56 @@ test('as a JupyterHub user\'s server', { skip }, async (t) => {
     assert.strictEqual((await callback('good', '')).status, 400); // another browser's login
     assert.strictEqual((await callback('bad', stateCookie)).status, 403);
     assert.strictEqual((await callback('eve', stateCookie)).status, 403);
-    const back = await callback('good', stateCookie);
+    const back = await callback('good', `${stateCookie}; jupyterhub-session-id=s1`);
     assert.strictEqual(back.status, 302);
     assert.strictEqual(back.headers.get('location'), '/user/ada/files/x');
     const cookie = back.headers.getSetCookie().find((value) => !value.includes('-state='))!.split(';')[0];
-    const me = await server.fetch('/user/ada/api/me', { token: '', headers: { cookie } });
+    const me = await server.fetch('/user/ada/api/me', { token: '', headers: { cookie: `${cookie}; jupyterhub-session-id=s1` } });
+    assert.strictEqual(me.headers.get('x-jupyterhub-version'), '5.0.0'); // else the hub warns that it is too old
+    // logged out at the hub, which takes its cookie back, or someone else logged in there since
+    for (const now of [cookie, `${cookie}; jupyterhub-session-id=s2`]) {
+        assert.strictEqual((await server.fetch('/user/ada/api/me', { token: '', headers: { cookie: now } })).status, 401);
+    }
     assert.strictEqual((await me.json() as any).identity.username, 'ada');
 
     for (let i = 0; i < 40 && activity.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 250));
     assert.match(activity[0]?.servers['']?.last_activity ?? '', /^\d{4}-.*Z$/);
+});
+
+test('a connection it closes is closed, whatever it has started since', { skip }, async (t) => {
+    const server = await Themisto.start();
+    t.after(() => server.stop());
+    const { sessionId } = await server.createR();
+    const socket = new Socket(`${server.ws}/sessions/${sessionId}/messages?token=${TOKEN}`);
+    await socket.waitFor((frame) => frame.type === 'ready');
+    // another kernel, and the helper that answers for a busy one, both started while the socket was open
+    await server.createR();
+    socket.send({ type: 'execute', id: 'long', code: 'Sys.sleep(1.5); cat(1)' });
+    await socket.waitFor((frame) => frame.type === 'executed');
+    const closed = await Promise.race([socket.close(), new Promise((resolve) => setTimeout(resolve, 5000, 'still open'))]);
+    assert.notStrictEqual(closed, 'still open');
+});
+
+// (Windows has no such signals; there a job object ends the kernels)
+test('stopped by a signal, as JupyterHub, systemd and Ctrl+C do it, or killed: its kernels go with it', { skip: skip || (process.platform === 'win32' && 'POSIX signals') }, async () => {
+    const alive = (pid: number) => {
+        try {
+            return process.kill(pid, 0);
+        } catch {
+            return false;
+        }
+    };
+    const marker = join(temporaryFolder(), 'ended');
+    // macOS has nothing that ends a killed one's
+    for (const signal of ['SIGTERM', 'SIGINT', ...(process.platform === 'linux' ? ['SIGKILL'] : [])] as NodeJS.Signals[]) {
+        const server = await Themisto.start();
+        const { sessionId, pid } = await server.createR();
+        await server.json(`/sessions/${sessionId}/execute`, 'POST', { code: `invisible(reg.finalizer(globalenv(), function(e) file.create("${marker}-${signal}"), onexit = TRUE))` });
+        const busy = await server.createR();
+        await server.json(`/sessions/${busy.sessionId}/jobs`, 'POST', { code: 'repeat {}' });
+        process.kill(server.ready.pid, signal);
+        for (let i = 0; i < 150 && [pid, busy.pid, server.ready.pid].some(alive); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+        assert.deepStrictEqual([pid, busy.pid, server.ready.pid].filter(alive), [], signal);
+        assert.strictEqual(existsSync(`${marker}-${signal}`), signal !== 'SIGKILL', `${signal}: R ended by itself, or not`);
+    }
 });
