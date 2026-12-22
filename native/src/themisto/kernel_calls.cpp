@@ -58,6 +58,7 @@ namespace themisto
             const std::string msgId = wait.id.empty() ? adrastea::newGuid().toString() : wait.id;
             auto inbox = std::make_shared<Inbox>();
             const auto hub = session->hub;
+            if (wait.unlimited) session->cells->setUnlimited(msgId);
             session.reset(); // not kept from ending
             Listener listener;
             listener.onMessage = [inbox](const RelayedMessage& message) {
@@ -122,22 +123,31 @@ namespace themisto
         }
 
         // A silent execution of nothing, with one user expression: no output, no execution count.
-        json askKernel(SessionRegistry& registry, const std::string& sessionId, const std::string& key, const std::string& expression, const KernelWait& wait)
+        json askKernel(SessionRegistry& registry, const std::string& sessionId, const json& expressions, const KernelWait& wait, bool onlyLooks)
         {
-            const json options = { { "silent", true }, { "storeHistory", false }, { "userExpressions", { { key, expression } } } };
+            const json options = { { "silent", true }, { "storeHistory", false }, { "userExpressions", expressions } };
             return call(registry, sessionId, wait, false, [&](const std::string& msgId) {
-                return std::string(registry.sendExecute(sessionId, msgId, "", options) ? "" : "session not found");
+                return std::string(registry.sendExecute(sessionId, msgId, "", options, 0, {}, onlyLooks) ? "" : "session not found");
             });
         }
 
-        // What the kernel answers under `key`, as the text it gives. `what` names it in an error.
-        std::string evaluate(SessionRegistry& registry, const std::string& sessionId, const std::string& key, const std::string& expression,
-                             const std::string& what, const KernelWait& wait)
+        const json& answerTo(const json& reply, const std::string& key)
         {
-            const json reply = askKernel(registry, sessionId, key, expression, wait);
+            static const json none = json::object();
             const json::json_pointer path("/user_expressions/" + key);
-            const json none = json::object();
-            const json& answer = reply.contains(path) ? reply.at(path) : none;
+            return reply.contains(path) ? reply.at(path) : none;
+        }
+
+        std::string plainText(const json& answer)
+        {
+            const json::json_pointer text("/data/text~1plain");
+            return answer.contains(text) && answer.at(text).is_string() ? answer.at(text).get<std::string>() : "null";
+        }
+
+        // The answer under `key` in a reply, as the text it gives. `what` names it in an error.
+        std::string textOf(const json& reply, const std::string& key, const std::string& what)
+        {
+            const json& answer = answerTo(reply, key);
             if (answer.value("status", "") != "ok")
             {
                 std::string why = "no reply";
@@ -147,9 +157,25 @@ namespace themisto
                 }
                 throw CallError(422, what + " failed: " + why);
             }
-            const json::json_pointer text("/data/text~1plain");
-            return answer.contains(text) && answer.at(text).is_string() ? answer.at(text).get<std::string>() : "null";
+            return plainText(answer);
         }
+
+        std::string evaluate(SessionRegistry& registry, const std::string& sessionId, const std::string& key, const std::string& expression,
+                             const std::string& what, const KernelWait& wait, bool onlyLooks = false)
+        {
+            return textOf(askKernel(registry, sessionId, { { key, expression } }, wait, onlyLooks), key, what);
+        }
+
+        // (a JSON string is a valid R string)
+        std::string heraCall(const std::string& method, const json& args)
+        {
+            return "base::as.environment(\"tools:jovian\")$.jv.rpc.call(" + json(method).dump() + ", " + json(args.dump()).dump() + ")";
+        }
+
+        // Asked together with a list of variables: whether nothing can change them but what the kernel is sent. R runs
+        // `later`'s callbacks (and so promises, a server in the session) and tcltk's while it is idle.
+        constexpr const char* kStillKey = ".jovian_still";
+        constexpr const char* kRStill = "!base::any(base::c('later', 'tcltk') %in% base::loadedNamespaces())";
     }
 
     json executeAndWait(SessionRegistry& registry, const std::string& sessionId, const std::string& code, const json& options, const KernelWait& wait)
@@ -171,25 +197,44 @@ namespace themisto
     std::string callR(SessionRegistry& registry, const std::string& sessionId, const std::string& method, const json& args, const KernelWait& wait)
     {
         if (kernelTypeOf(registry, sessionId) != "r") throw CallError(409, method + ": only for R sessions (Elara)");
-        // (a JSON string is a valid R string)
-        const std::string code = "base::as.environment(\"tools:jovian\")$.jv.rpc.call(" + json(method).dump() + ", " + json(args.dump()).dump() + ")";
-        return evaluate(registry, sessionId, ".jovian_rpc", code, method, wait);
+        return evaluate(registry, sessionId, ".jovian_rpc", heraCall(method, args), method, wait);
     }
 
     std::string listVariables(SessionRegistry& registry, const std::string& sessionId, const KernelWait& wait)
     {
-        const std::string type = kernelTypeOf(registry, sessionId);
-        if (type == "python") return evaluate(registry, sessionId, ".jovian_variables", "", "jovian_variables", wait);
-        if (type == "stata") return evaluate(registry, sessionId, ".callisto_dataset", "", "callisto_dataset", wait);
-        return callR(registry, sessionId, "var_list", json::object(), wait);
+        auto session = registry.getSession(sessionId);
+        if (!session) throw CallError(404, "session not found");
+        const std::string type = session->options.kernelType;
+        const auto variables = session->variables;
+        if (auto list = variables->list(); list && session->status == SessionStatus::Ready) return *list;
+        session.reset();
+        const std::uint64_t mark = variables->mark();
+
+        std::string key = ".jovian_rpc", what = "var_list";
+        json expressions = { { key, heraCall(what, json::object()) }, { kStillKey, kRStill } };
+        if (type == "python")
+        {
+            key = ".jovian_variables", what = "jovian_variables";
+            expressions = { { key, "" }, { kStillKey, "" } }; // (Carpo answers both itself)
+        }
+        else if (type == "stata")
+        {
+            key = ".callisto_dataset", what = "callisto_dataset";
+            expressions = { { key, "" } };
+        }
+        else if (type != "r") throw CallError(409, "var_list: only for R sessions (Elara)");
+        const json reply = askKernel(registry, sessionId, expressions, wait, true);
+        const std::string list = textOf(reply, key, what);
+        if (type == "stata" || plainText(answerTo(reply, kStillKey)).find("TRUE") != std::string::npos) variables->remember(mark, list);
+        return list;
     }
 
     std::string readTable(SessionRegistry& registry, const std::string& sessionId, const json& request, const KernelWait& wait)
     {
         const std::string type = kernelTypeOf(registry, sessionId);
         if (type == "python") return evaluate(registry, sessionId, ".jovian_table", request.dump(), "jovian_table", wait);
-        if (type == "stata") return evaluate(registry, sessionId, ".callisto_data", request.dump(), "callisto_data", wait);
-        return callR(registry, sessionId, "var_table", request, wait);
+        if (type == "stata") return evaluate(registry, sessionId, ".callisto_data", request.dump(), "callisto_data", wait, true);
+        return callR(registry, sessionId, "var_table", request, wait); // (reading a table may run code: a lazy one's)
     }
 
     json loadedPackages(SessionRegistry& registry, const std::string& sessionId, const std::function<bool()>& cancelled)
@@ -204,7 +249,7 @@ namespace themisto
             wait.timeout = 10s;
             wait.fromSending = true;
             wait.cancelled = cancelled;
-            const auto state = stateFromReply(askKernel(registry, sessionId, kRStateKey, kRStateExpression, wait));
+            const auto state = stateFromReply(askKernel(registry, sessionId, { { kRStateKey, kRStateExpression } }, wait, true));
             return state && state->loaded ? json(*state->loaded) : json(nullptr);
         }
         catch (const CallError&)

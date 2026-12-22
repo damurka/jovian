@@ -188,6 +188,11 @@ namespace themisto
     {
         const Frame text = textFrame(frame.dump(-1, ' ', false, json::error_handler_t::replace));
         std::lock_guard<std::mutex> lock(m_mutex);
+        if (const auto listener = m_listeners.find(frame.is_object() ? frame.value("id", "") : ""); listener != m_listeners.end() && listener->second.onTold)
+        {
+            listener->second.onTold(frame);
+            return;
+        }
         if (auto one = m_subscribers.find(client); one != m_subscribers.end())
         {
             if (one->second.onTold) one->second.onTold(text);
@@ -243,6 +248,8 @@ namespace themisto
         if (type == "status")
         {
             m_executionState = message.content().value("execution_state", m_executionState);
+            if (m_executionState == "busy") m_work.emplace(parentId, std::chrono::steady_clock::now());
+            else m_work.erase(parentId);
         }
         for (const Listener& watcher : m_watchers) watcher.onMessage(message);
 
@@ -289,6 +296,7 @@ namespace themisto
             m_exited = !restarting;
             m_exitReason = restarting ? std::string() : detail;
             m_executionState = restarting ? "restarting" : "dead";
+            m_work.clear();
             m_requests.clear(); // the kernel that would have answered them is gone
         }
         for (const Listener& watcher : m_watchers) watcher.onEvent(event, detail);
@@ -306,6 +314,14 @@ namespace themisto
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         return m_executionState;
+    }
+
+    std::optional<SessionHub::Work> SessionHub::work() const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const auto oldest = std::min_element(m_work.begin(), m_work.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+        if (oldest == m_work.end()) return std::nullopt;
+        return Work{ oldest->first, oldest->second };
     }
 
     std::chrono::system_clock::time_point SessionHub::lastActivity() const

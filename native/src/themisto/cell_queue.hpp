@@ -13,6 +13,7 @@
 #include <thread>
 #include <vector>
 
+#include "history_store.hpp"
 #include "session_hub.hpp"
 
 namespace themisto
@@ -57,6 +58,8 @@ namespace themisto
             std::chrono::milliseconds idleWait{ 2000 };
             // For one that doesn't answer an interrupt.
             std::chrono::milliseconds interruptWait{ 5000 };
+            // No cell is given longer than this, whatever its client asks for; 0: there is no limit.
+            std::chrono::milliseconds longest{ 0 };
         };
 
         static constexpr std::size_t kDefaultSize = 100;
@@ -67,6 +70,10 @@ namespace themisto
 
         // Runs it in its turn; or why it won't be. May send it at once, on this thread.
         std::string add(Cell cell);
+
+        // One that waits is taken out, unrun; one that runs is interrupted, once it has begun. Its client is told that it
+        // was "cancelled". False when it is neither.
+        bool cancel(const std::string& id);
 
         // A place in the queue for something else that the kernel is asked: what is behind it waits until the turn is
         // destroyed.
@@ -89,6 +96,7 @@ namespace themisto
 
         // Anything running or waiting.
         bool busy() const;
+        bool full() const;
 
         // From the hub, under its lock: these only take note.
         void see(const RelayedMessage& message);
@@ -110,6 +118,7 @@ namespace themisto
             Item item;
             std::optional<Clock::time_point> deadline;
             bool timed = false; // the timeout has begun, or is off
+            bool cancelled = false;
             std::optional<adrastea::json> reply;
             std::optional<std::string> error; // what its error message said
             bool idle = false;
@@ -156,9 +165,16 @@ namespace themisto
         // [{"id", "code", "executionCount", "time", "messages": [as the clients were sent them, ...], "truncated"?}, ...], as JSON text.
         std::string toJson() const;
 
+        // Writes it down too, from now on, as `about` (HistoryStore's first line) and the executions as they end.
+        void keepIn(std::shared_ptr<HistoryStore> store, const std::string& sessionId, const adrastea::json& about);
+        // What isn't written down yet, now: the kernel or the session has ended.
+        void save();
+
         static constexpr std::size_t kMaxEntries = 200;
         // Of printed text in each: the newest is kept.
         static constexpr std::size_t kMaxStreamBytes = 500'000;
+        // A file longer than this is written anew.
+        static constexpr std::size_t kMaxStoredBytes = 64u << 20;
 
     private:
         struct Item
@@ -172,9 +188,22 @@ namespace themisto
             adrastea::json about;
             std::deque<Item> messages;
             std::size_t streamBytes = 0;
+            bool replied = false;
+            bool idle = false;
+            bool unsaved = true;
         };
+        static std::string toJson(const Entry& entry);
+        void saveLocked();
+
         mutable std::mutex m_mutex;
         std::deque<Entry> m_entries;
+
+        std::shared_ptr<HistoryStore> m_store;
+        std::string m_sessionId;
+        std::string m_firstLine; // what the file starts with, whenever it is written anew
+        bool m_begun = false;    // there is a file
+        std::size_t m_linesWritten = 0;
+        std::size_t m_bytesWritten = 0;
     };
 }
 

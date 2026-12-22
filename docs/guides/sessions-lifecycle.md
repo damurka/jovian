@@ -70,3 +70,12 @@ When `execute()`'s `timeout` fires, the supervisor interrupts the kernel, and th
 ## Multiple sessions
 
 Sessions are isolated processes; the supervisor multiplexes them. One session blocked in a long call does not delay another (see `examples/advanced/two-sessions.js`). Each has its own kernel state, working directory, R library path, Python interpreter and environment.
+
+## Kernels kept warm
+
+Starting R or Python is most of what `createSession()` waits for. With `new SessionManager({ warmKernels: 2 })` (`themisto --warm-kernels 2`) the supervisor starts kernels ahead, so that a session like one it had before is there at once:
+
+- It learns what to start from the sessions it is asked for: the first of its kind is started as ever. "Its kind" is the same options, limits included; only the working directory may differ (not when it has an `.Rprofile` or `.Renviron`, which R reads as it starts).
+- Each waiting kernel is a process with its memory (about 90 MB for R), and is not in `listSessions()`.
+- An install never waits for one: those on the library it changes are ended.
+- It is for R and Python sessions. The others, and hosted Shiny apps, are started as ever.

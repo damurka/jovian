@@ -25,6 +25,7 @@
 #include <fcntl.h>
 #include <fstream>
 #include <signal.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -478,6 +479,23 @@ namespace themisto
         {
             AssignProcessToJobObject(job, static_cast<HANDLE>(m_processHandle));
         }
+        // A job of its own inside that one. It lasts for as long as a process is in it: the handle is not kept.
+        if (m_options.memoryLimitBytes > 0)
+        {
+            HANDLE limited = CreateJobObjectA(nullptr, nullptr);
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION info{};
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_JOB_MEMORY;
+            info.JobMemoryLimit = static_cast<SIZE_T>(m_options.memoryLimitBytes);
+            const bool set = limited && SetInformationJobObject(limited, JobObjectExtendedLimitInformation, &info, sizeof(info)) &&
+                             AssignProcessToJobObject(limited, static_cast<HANDLE>(m_processHandle));
+            if (limited) CloseHandle(limited);
+            if (!set)
+            {
+                startOutputPump(readHandle);
+                kill();
+                throw std::runtime_error("the kernel's memory could not be limited");
+            }
+        }
 
         startOutputPump(readHandle);
     }
@@ -499,6 +517,11 @@ namespace themisto
     bool KernelProcess::interrupt()
     {
         return m_interruptEvent && isAlive() && SetEvent(static_cast<HANDLE>(m_interruptEvent));
+    }
+
+    void KernelProcess::terminate()
+    {
+        if (m_processHandle) TerminateProcess(static_cast<HANDLE>(m_processHandle), 1);
     }
 
     void KernelProcess::kill()
@@ -717,6 +740,19 @@ namespace themisto
                 _exit(127);
             }
 
+            if (m_options.memoryLimitBytes > 0)
+            {
+                // Its heap and what it maps for itself (Linux 4.7 and newer). macOS takes this and does nothing.
+                rlimit limit{};
+                limit.rlim_cur = limit.rlim_max = static_cast<rlim_t>(m_options.memoryLimitBytes);
+                if (setrlimit(RLIMIT_DATA, &limit) != 0)
+                {
+                    int limitErrno = errno;
+                    ssize_t ignored = write(execStatusFds[1], &limitErrno, sizeof(limitErrno));
+                    (void)ignored;
+                    _exit(127);
+                }
+            }
             for (const auto& [name, value] : m_options.extraEnv)
             {
                 setenv(name.c_str(), value.c_str(), 1);
@@ -778,6 +814,11 @@ namespace themisto
     bool KernelProcess::interrupt()
     {
         return m_options.interruptBySignal && m_processId > 0 && isAlive() && ::kill(m_processId, SIGINT) == 0;
+    }
+
+    void KernelProcess::terminate()
+    {
+        if (m_processId > 0 && isAlive()) ::kill(m_processId, SIGKILL);
     }
 
     void KernelProcess::kill()

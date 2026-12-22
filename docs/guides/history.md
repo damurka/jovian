@@ -25,6 +25,20 @@ Entries are built from the kernel's own `execute_input` message, so they reflect
 
 **Output is bounded.** A cell that prints millions of lines (`for (i in 1:5e6) print(i)`) would otherwise make `getHistory()` — and anything that serializes it — hold and ship hundreds of megabytes. Per entry, only the newest ~500 000 bytes of stream messages are kept: older `stream` messages are dropped and `entry.truncated` is set to `true`. Results, display data and errors are never dropped. (`ExecutionResult.output` from `execute()` itself is not bounded.)
 
+## On disk
+
+`getHistory()` ends with its session. To keep it longer, give the supervisor a folder:
+
+```typescript
+const manager = new SessionManager({ history: { folder: 'history', days: 30 } });   // themisto --history-dir history --history-days 30
+// later, in this process or another
+for (const { sessionId, workingDirectory, lastUsed } of await manager.savedHistories()) {
+    const entries = await manager.savedHistory(sessionId);                          // as getHistory() has them
+}
+```
+
+Each session has one file, `<session id>.jsonl`, written as executions end, with the same limits as `getHistory()`. It is removed `days` after it was last written (default 30). Code and output are in it as they were, passwords someone printed included: on Linux and macOS the files are readable by you alone; on Windows they have the folder's permissions.
+
 ## `queryKernelHistory()`
 
 ```typescript

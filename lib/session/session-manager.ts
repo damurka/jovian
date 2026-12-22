@@ -18,6 +18,8 @@ import type {
     LoggerFunction,
     LogThreshold,
     DapResponse,
+    JobInfo,
+    SavedHistory,
     SessionManagerOptions,
     UiRequest,
     SessionStatusInfo,
@@ -35,8 +37,8 @@ import { StreamHandler } from '../handlers/stream-handler.js';
 import { ResultHandler } from '../handlers/result-handler.js';
 import { ErrorHandler } from '../handlers/error-handler.js';
 import { DisplayHandler } from '../handlers/display-handler.js';
-import { SupervisorClient, sessionSocketUrl, givenOptions, withUsed, type SessionConnectionInfo, type SupervisorSessionInfo } from './supervisor-client.js';
-import { supervisorRequest } from './supervisor-http.js';
+import { SupervisorClient, sessionSocketUrl, supervisorArgs, givenOptions, withUsed, type SessionConnectionInfo, type SupervisorSessionInfo } from './supervisor-client.js';
+import { supervisorAnswer, supervisorRequest } from './supervisor-http.js';
 import { HistoryCopy, type RecordedExecution } from './history.js';
 import { homedir } from 'os';
 import { join as joinPath, resolve as resolvePath } from 'path';
@@ -44,6 +46,7 @@ import { withAbsolutePaths } from './runtimes.js';
 import type { EnsureRPackageOptions, EnsureRPackageRequest, RPackageProgress, RPackageResult } from './r-packages.js';
 import { pythonInstallRequest, type PythonPackageOptions, type PythonPackageRequest, type PythonPackageResult } from './python-packages.js';
 import { Comm } from './comm.js';
+import { Job, listJobs } from './job.js';
 import { RSession } from './r-session.js';
 import { StataSession } from './stata-session.js';
 
@@ -499,6 +502,26 @@ export class Session extends EventEmitter {
         const done = this.expectRun(id);
         this.send({ type: 'execute', id, code, options: { ...options, timeout: options.timeout ?? DEFAULT_EXECUTION_TIMEOUT_MS } });
         return done;
+    }
+
+    /**
+     * Has the supervisor run code with nobody waiting for it: in the same queue as execute(), without a timeout unless
+     * given, and also when this process has ended. The job says how it is, waits for it and cancels it.
+     */
+    async submit(code: string, options: ExecutionOptions & { id?: string | undefined } = {}): Promise<Job> {
+        await this.whenAlive();
+        const { id } = await supervisorAnswer<JobInfo>(this.info, 'POST', `/sessions/${this.info.sessionId}/jobs`, { ...options, code });
+        return this.job(id);
+    }
+
+    /** A job submitted before, by whichever client. */
+    job(id: string): Job {
+        return new Job(this.info, id);
+    }
+
+    /** The jobs of this session, of all its clients, the oldest first; those that ended a while ago are forgotten. */
+    jobs(): Promise<JobInfo[]> {
+        return listJobs(this.info);
     }
 
     // The end of the execution `id`, and its output from now on.
@@ -1109,11 +1132,30 @@ export class SessionManager {
         this.supervisor = new SupervisorClient(this.logger, {
             forwardKernelOutput,
             busyHelper: options.busyHelper ?? true,
+            args: supervisorArgs(options),
             persistent: persistent && {
                 stateFile: persistent.stateFile ?? joinPath(homedir(), '.jovian', 'supervisor.json'),
                 idleShutdownMinutes: persistent.idleShutdownMinutes ?? 60
             }
         });
+    }
+
+    /**
+     * Anything else of the supervisor's HTTP API (docs/protocol.md), which starts if it isn't running:
+     * `request('GET', '/hosting/apps')`. Resolves with the JSON answer; rejects with the supervisor's reason.
+     */
+    async request<T = any>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T> {
+        return supervisorAnswer<T>(await this.supervisor.endpoint(), method, path, body);
+    }
+
+    /** The sessions whose history is on disk (SessionManagerOptions.history), the last used first. */
+    async savedHistories(): Promise<SavedHistory[]> {
+        return (await this.request<{ sessions: SavedHistory[] }>('GET', '/history')).sessions;
+    }
+
+    /** What a session of savedHistories() ran, as Session.getHistory() has it. */
+    async savedHistory(sessionId: string): Promise<ExecutionHistoryEntry[]> {
+        return new HistoryCopy(await this.request<RecordedExecution[]>('GET', `/history/${encodeURIComponent(sessionId)}`)).entries;
     }
 
     /**

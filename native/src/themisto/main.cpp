@@ -146,6 +146,7 @@ namespace
                 origins.push_back("self"); // a password is for the login page
             }
         }
+        if (args.count("apps")) origins.push_back("self"); // the apps' own pages
         options.origins = themisto::OriginPolicy(std::move(origins));
 
         if (!options.base.starts_with('/')) options.base = "/" + options.base;
@@ -161,7 +162,7 @@ namespace
 
         if (noAuth && (!isLoopback(options.host) || options.origins.any() || options.jupyterRoot))
         {
-            throw std::invalid_argument("--no-auth is for tests on this machine only: not with --host, --allow-origin or --jupyter");
+            throw std::invalid_argument("--no-auth is for tests on this machine only: not with --host, --allow-origin, --apps or --jupyter");
         }
         if (!isLoopback(options.host) && !options.hub)
         {
@@ -282,7 +283,53 @@ int main(int argc, char* argv[])
         args.count("replay-buffer-mb") ? std::stoul(args["replay-buffer-mb"]) << 20 : themisto::SessionHub::kDefaultReplayBytes);
     // --no-busy-helper: completion and inspection wait for a busy R session's cell, with no helper R process to answer
     registry.useBusyHelpers(!args.count("no-busy-helper"));
+    // --max-memory-mb N, --max-running-seconds N: what each session's kernel may use, and each of its executions take;
+    // --max-sessions N: how many sessions a user may have
+    try
+    {
+        const auto limit = [&](const char* name) {
+            const long long value = args.count(name) ? std::stoll(args[name]) : 0;
+            if (args.count(name) && value <= 0) throw std::invalid_argument(name);
+            return value;
+        };
+        registry.setLimits({ limit("max-memory-mb"), limit("max-running-seconds") }, static_cast<std::size_t>(limit("max-sessions")));
+    }
+    catch (const std::exception&)
+    {
+        std::cerr << "[themisto] FATAL: --max-memory-mb, --max-running-seconds and --max-sessions take a number above 0" << std::endl;
+        return 1;
+    }
+    // --history-dir DIR: what sessions ran is kept there too, for --history-days N after the last of it (30)
+    if (args.count("history-dir"))
+    {
+        try
+        {
+            if (args["history-dir"].empty()) throw std::invalid_argument("--history-dir needs a folder");
+            const long days = args.count("history-days") ? std::stol(args["history-days"]) : 30;
+            registry.keepHistoryIn(std::make_shared<themisto::HistoryStore>(std::filesystem::path(args["history-dir"]), std::chrono::hours(24 * days)));
+        }
+        catch (const std::exception& e)
+        {
+            std::cerr << "[themisto] FATAL: the history can't be kept: " << e.what() << std::endl;
+            return 1;
+        }
+    }
     registry.startRegistrationListener();
+    // --warm-kernels N: that many kernels wait, started, for sessions to come
+    if (args.count("warm-kernels"))
+    {
+        try
+        {
+            const long count = std::stol(args["warm-kernels"]);
+            if (count < 0 || count > 32) throw std::invalid_argument("warm-kernels");
+            if (count > 0) registry.keepWarm(static_cast<std::size_t>(count));
+        }
+        catch (const std::exception&)
+        {
+            std::cerr << "[themisto] FATAL: --warm-kernels takes a number, 32 at most" << std::endl;
+            return 1;
+        }
+    }
 
     // The token every client request must carry (access.hpp). The parent
     // may choose it (JOVIAN_SUPERVISOR_TOKEN: in the environment, which other
@@ -308,12 +355,15 @@ int main(int argc, char* argv[])
     try
     {
         options = serverOptions(args, token);
+        // --apps PATH: a folder of Shiny apps, or a file that says which there are, to serve to visitors
+        if (args.count("apps")) options.apps = std::make_shared<themisto::AppHost>(registry, args["apps"]);
     }
     catch (const std::exception& e)
     {
         std::cerr << "[themisto] FATAL: " << e.what() << std::endl;
         return 1;
     }
+    const auto apps = options.apps;
     const auto hub = options.hub;
     const bool oneServer = options.webSockets;
     const std::string host = options.host;
@@ -341,6 +391,8 @@ int main(int argc, char* argv[])
         std::cerr << "[themisto] FATAL: " << e.what() << std::endl;
         return 1;
     }
+
+    if (apps) apps->start();
 
     // Opened to other clients, everything is on the one HTTP port, behind the
     // same checks; the relay on a port of its own is the locked-down local
@@ -393,6 +445,7 @@ int main(int argc, char* argv[])
     // Each kernel gets a real shutdown_request, as stopSession() always does.
     const bool anyoneToTell = !registry.sessions().empty() && activity.openConnections() > 0;
     registry.stopAll();
+    if (registry.historyStore()) registry.historyStore()->flush();
     // Not httpApi.stop(), which would wait for every open WebSocket: stopping the sessions has told their clients
     // (a moment for that to go out), and nothing else is left to finish. A connection whose session was stopped before
     // is only on its way out, which can take a while: nobody waits for that.

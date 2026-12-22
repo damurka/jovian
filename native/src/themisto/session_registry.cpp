@@ -13,6 +13,9 @@
 #include "adrastea/message.hpp"
 #include "adrastea/middleware.hpp"
 
+#include "kernel_calls.hpp"
+#include "warm_kernels.hpp"
+
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -71,6 +74,16 @@ namespace themisto
         }
     }
 
+    namespace
+    {
+        // Requests that run no code of the user's: they leave the variables as they are.
+        const std::set<std::string> kOnlyLook = {
+            "complete_request", "inspect_request", "is_complete_request", "kernel_info_request", "history_request",
+            "comm_info_request", "interrupt_request"
+        };
+        const std::string kTooMany = "the limit of ";
+    }
+
     std::string toString(SessionStatus status)
     {
         switch (status)
@@ -81,6 +94,53 @@ namespace themisto
             case SessionStatus::Crashed: return "crashed";
         }
         return "unknown";
+    }
+
+    SessionOptions sessionOptionsFrom(const json& body)
+    {
+        SessionOptions options;
+        options.kernelType = body.value("kernelType", "r");
+        options.rHome = body.value("rHome", "");
+        options.rPath = body.value("rPath", "");
+        options.rLibs = body.value("rLibs", "");
+        options.pandocPath = body.value("pandocPath", "");
+        options.pythonHome = body.value("pythonHome", "");
+        options.pythonPath = body.value("pythonPath", "");
+        options.venvPath = body.value("venvPath", "");
+        options.stataHome = body.value("stataHome", "");
+        options.stataEdition = body.value("stataEdition", "");
+        options.arkPath = body.value("arkPath", "");
+        options.kernelName = body.value("kernelName", "");
+        if (body.contains("kernelArgv") && body["kernelArgv"].is_array())
+        {
+            for (const auto& arg : body["kernelArgv"])
+            {
+                if (arg.is_string())
+                {
+                    options.kernelArgv.push_back(arg.get<std::string>());
+                }
+            }
+        }
+        options.kernelInterruptMode = body.value("kernelInterruptMode", "");
+        if (body.contains("kernelEnv") && body["kernelEnv"].is_object())
+        {
+            for (const auto& [name, value] : body["kernelEnv"].items())
+            {
+                if (value.is_string())
+                {
+                    options.kernelEnv[name] = value.get<std::string>();
+                }
+            }
+        }
+        options.workingDirectory = body.value("workingDirectory", "");
+        options.busyHelper = body.value("busyHelper", true);
+        options.queueSize = body.value("queueSize", options.queueSize);
+        if (body.contains("limits") && body["limits"].is_object())
+        {
+            options.limits.memoryMb = (std::max)(0LL, body["limits"].value("memoryMb", 0LL));
+            options.limits.runningSeconds = (std::max)(0LL, body["limits"].value("runningSeconds", 0LL));
+        }
+        return options;
     }
 
     std::string libraryOf(const SessionOptions& options)
@@ -194,6 +254,7 @@ namespace themisto
     {
         m_stopping = true;
         m_busyHelpers.reset(); // their threads use the rest
+        m_warmKernels.reset();
         for (;;) // (one may have started another)
         {
             std::vector<Background> running;
@@ -334,7 +395,7 @@ namespace themisto
     {
         Lasting lasting;
         lasting.hub = std::make_shared<SessionHub>(m_replayBytes);
-        if (options.role != SessionRole::User) return lasting;
+        if (options.role != SessionRole::User && options.role != SessionRole::Warm) return lasting;
 
         CellQueue::Outside outside;
         outside.send = [this, id](const CellQueue::Cell& cell, const std::function<bool()>& giveUp) {
@@ -344,21 +405,50 @@ namespace themisto
         outside.tell = [hub = std::weak_ptr<SessionHub>(lasting.hub)](SessionHub::SubscriberId client, const json& frame) {
             if (auto h = hub.lock()) h->tell(client, frame);
         };
-        lasting.queue = std::make_shared<CellQueue>(std::move(outside), options.queueSize);
+        CellQueue::Timing timing;
+        timing.longest = std::chrono::seconds(options.limits.within(m_limits).runningSeconds);
+        lasting.queue = std::make_shared<CellQueue>(std::move(outside), options.queueSize, timing);
         lasting.history = std::make_shared<ExecutionHistory>();
         Listener watcher;
         watcher.onMessage = [queue = lasting.queue, history = lasting.history](const RelayedMessage& message) {
             queue->see(message);
             history->see(message);
         };
-        watcher.onEvent = [queue = lasting.queue](SessionEvent event, const std::string&) { queue->onEvent(event); };
+        watcher.onEvent = [queue = lasting.queue, history = lasting.history](SessionEvent event, const std::string&) {
+            queue->onEvent(event);
+            history->save();
+        };
         lasting.hub->watch(std::move(watcher));
+        lasting.jobs = std::make_shared<Jobs>(lasting.hub, lasting.queue);
         return lasting;
     }
 
     std::string SessionRegistry::createSession(SessionOptions options, std::string& error, const std::function<bool()>& cancelled)
     {
         std::string id = adrastea::newGuid().toString();
+        const bool counted = m_maxPerUser > 0 && options.role == SessionRole::User && options.app.empty();
+        if (counted)
+        {
+            const auto all = sessions();
+            std::lock_guard<std::mutex> lock(m_sessionsMutex);
+            const auto theirs = std::count_if(all.begin(), all.end(), [&](const auto& session) { return session->options.app.empty() && session->options.owner == options.owner; });
+            std::size_t& starting = m_starting[options.owner];
+            if (static_cast<std::size_t>(theirs) + starting >= m_maxPerUser)
+            {
+                error = kTooMany + std::to_string(m_maxPerUser) + " sessions is reached: stop one first";
+                return std::string();
+            }
+            ++starting;
+        }
+        struct Counted
+        {
+            std::function<void()> undo;
+            ~Counted() { if (undo) undo(); }
+        } count;
+        if (counted) count.undo = [this, owner = options.owner] {
+            std::lock_guard<std::mutex> lock(m_sessionsMutex);
+            --m_starting[owner];
+        };
         // Using its library from here on, though its kernel has yet to start (the packages session is the install's own).
         LibraryUse::Lease starting;
         if (const std::string library = libraryOf(options); !library.empty() && options.role != SessionRole::Packages)
@@ -377,8 +467,123 @@ namespace themisto
             error = "the supervisor is stopping";
             return std::string();
         }
+        if (m_warmKernels && options.role == SessionRole::User && options.app.empty())
+        {
+            SessionOptions resolved = options;
+            const std::string warm = resolve(resolved) ? m_warmKernels->take(resolved, cancelled) : "";
+            if (!warm.empty())
+            {
+                keepHistory(warm);
+                return warm;
+            }
+        }
         Lasting lasting = newLasting(id, options);
-        return createSessionWithId(id, std::move(options), error, std::move(lasting));
+        const std::string created = createSessionWithId(id, std::move(options), error, std::move(lasting));
+        if (!created.empty()) keepHistory(created);
+        return created;
+    }
+
+    void SessionRegistry::keepWarm(std::size_t count)
+    {
+        m_warmKernels = std::make_unique<WarmKernels>(*this, count);
+    }
+
+    void SessionRegistry::stopWarmOn(const std::string& library)
+    {
+        if (m_warmKernels) m_warmKernels->stopOn(library);
+    }
+
+    bool SessionRegistry::resolve(SessionOptions& options)
+    {
+        std::string error;
+        if (!options.kernelName.empty() && !resolveKernelName(options, error)) return false;
+        findMissingRuntimes(options);
+        options.limits = options.limits.within(m_limits);
+        return true;
+    }
+
+    bool SessionRegistry::handOver(const std::string& id, const SessionOptions& options, const std::function<bool()>& cancelled)
+    {
+        std::error_code ec;
+        const std::string folder = options.workingDirectory.empty() ? std::filesystem::current_path(ec).string() : options.workingDirectory;
+        if (!std::filesystem::is_directory(folder, ec)) return false; // (why, a kernel's start says)
+        // (a JSON string is a valid R and Python string)
+        const std::string text = json(std::filesystem::absolute(folder, ec).string()).dump(-1, ' ', false, json::error_handler_t::replace);
+        const std::string move = options.kernelType == "r" ? "{ base::setwd(" + text + "); 'moved' }" : "__import__('os').chdir(" + text + ") or 'moved'";
+        try
+        {
+            KernelWait wait;
+            wait.timeout = std::chrono::seconds(5);
+            wait.cancelled = cancelled;
+            const json reply = executeAndWait(*this, id, "", { { "silent", true }, { "storeHistory", false }, { "userExpressions", { { "moved", move } } } }, wait);
+            if (reply.dump(-1, ' ', false, json::error_handler_t::replace).find("text/plain") == std::string::npos) return false;
+        }
+        catch (const std::exception&)
+        {
+            return false;
+        }
+        std::lock_guard<std::mutex> lock(m_sessionsMutex);
+        const auto found = m_sessions.find(id);
+        if (found == m_sessions.end() || found->second->status != SessionStatus::Ready) return false;
+        found->second->options = options;
+        return true;
+    }
+
+    void SessionRegistry::keepHistory(const std::string& id)
+    {
+        const auto session = m_historyStore ? getSession(id) : nullptr;
+        if (!session || !session->history) return;
+        const SessionOptions& options = session->options;
+        session->history->keepIn(m_historyStore, id, {
+            { "kernelType", options.kernelType }, { "kernelName", options.kernelName }, { "workingDirectory", options.workingDirectory },
+            { "created", std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count() }
+        });
+    }
+
+    bool SessionRegistry::isLimit(const std::string& error)
+    {
+        return error.starts_with(kTooMany);
+    }
+
+    void SessionRegistry::watchRunning()
+    {
+        // The queue has the first word (a cell's timeout, with its answer), and an interrupt some time to work.
+        constexpr auto kAfterQueue = std::chrono::seconds(1);
+        constexpr auto kAfterInterrupt = std::chrono::seconds(10);
+        std::map<std::string, std::string> interrupted; // the execution, by session
+        while (!m_stopping)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            const auto now = std::chrono::steady_clock::now();
+            for (const auto& session : sessions())
+            {
+                const auto limit = std::chrono::seconds(session->options.limits.runningSeconds);
+                const auto work = limit.count() > 0 && session->status == SessionStatus::Ready ? session->hub->work() : std::nullopt;
+                if (!work || now - work->since < limit + kAfterQueue || session->cells->isUnlimited(work->id))
+                {
+                    interrupted.erase(session->id);
+                    continue;
+                }
+                const auto giveUp = [this] { return m_stopping.load(); };
+                if (interrupted[session->id] != work->id)
+                {
+                    interrupted[session->id] = work->id;
+                    std::cerr << "[themisto] session " << session->id << ": interrupted after running for " << limit.count() << " s, its limit" << std::endl;
+                    sendInterrupt(session->id, adrastea::newGuid().toString(), giveUp);
+                }
+                else if (now - work->since > limit + kAfterQueue + kAfterInterrupt)
+                {
+                    const auto opLock = lockSession(session->id, giveUp);
+                    if (!opLock || session->expectingExit || !session->process) continue;
+                    {
+                        std::lock_guard<std::mutex> lock(session->endedMutex);
+                        session->endedWhy = "the kernel was ended: it ran for more than " + std::to_string(limit.count()) +
+                                            " s, the session's limit, and could not be interrupted";
+                    }
+                    session->process->terminate();
+                }
+            }
+        }
     }
 
     bool SessionRegistry::resolveKernelName(SessionOptions& options, std::string& error)
@@ -425,6 +630,7 @@ namespace themisto
         }
 
         findMissingRuntimes(options);
+        if (options.role == SessionRole::User || options.role == SessionRole::Warm) options.limits = options.limits.within(m_limits);
 
         // Ark (Posit's R kernel) is not shipped with Jovian: its executable
         // comes with the request (arkPath), or is found.
@@ -480,6 +686,8 @@ namespace themisto
         procOptions.stataHome = options.stataHome;
         procOptions.stataEdition = options.stataEdition;
         procOptions.workingDirectory = options.workingDirectory;
+        if (!options.app.empty()) procOptions.extraEnv = options.kernelEnv;
+        procOptions.memoryLimitBytes = static_cast<std::uint64_t>(options.limits.memoryMb) << 20;
         procOptions.registrationIp = m_registrationIp;
         procOptions.registrationPort = m_registrationPort;
 
@@ -633,6 +841,7 @@ namespace themisto
         }
 
         startPolling(session);
+        if (options.limits.runningSeconds > 0) std::call_once(m_watching, [this] { inBackground([this] { watchRunning(); }); });
         return id;
     }
 
@@ -718,8 +927,12 @@ namespace themisto
                 if (!session->expectingExit)
                 {
                     session->status = SessionStatus::Crashed;
-                    session->emitKernelExit(
-                        "kernel process exited unexpectedly (" + session->process->describeStatus() + ")");
+                    std::string why;
+                    {
+                        std::lock_guard<std::mutex> lock(session->endedMutex);
+                        why = session->endedWhy;
+                    }
+                    session->emitKernelExit(why.empty() ? "kernel process exited unexpectedly (" + session->process->describeStatus() + ")" : why);
                 }
                 session->polling = false;
                 break;
@@ -784,6 +997,14 @@ namespace themisto
                 { "workingDirectory", session.options.workingDirectory }
             } }
         };
+        if (!session.options.owner.empty()) result["owner"] = session.options.owner;
+        if (!session.options.app.empty()) result["app"] = session.options.app;
+        if (const SessionLimits& limits = session.options.limits; limits.memoryMb > 0 || limits.runningSeconds > 0)
+        {
+            result["options"]["limits"] = json::object();
+            if (limits.memoryMb > 0) result["options"]["limits"]["memoryMb"] = limits.memoryMb;
+            if (limits.runningSeconds > 0) result["options"]["limits"]["runningSeconds"] = limits.runningSeconds;
+        }
         std::optional<std::uint64_t> mem = session.process ? session.process->memoryUsageBytes() : std::nullopt;
         result["memoryBytes"] = mem.has_value() ? json(mem.value()) : json(nullptr);
         return result;
@@ -820,7 +1041,7 @@ namespace themisto
     }
 
     bool SessionRegistry::sendExecute(const std::string& sessionId, const std::string& msgId, const std::string& code, const json& options,
-                                      SessionHub::SubscriberId client, const std::function<bool()>& giveUp)
+                                      SessionHub::SubscriberId client, const std::function<bool()>& giveUp, bool onlyLooks)
     {
         // Same per-id lock stopSession()/restartSession() hold for their
         // entire duration -- without it, this could grab a session's
@@ -855,6 +1076,7 @@ namespace themisto
             { "stop_on_error", options.value("stopOnError", false) }
         };
 
+        if (!onlyLooks) session->variables->changed();
         noteExecution(*session, msgId, content, client);
         adrastea::Message req({ "client_id" }, header, json::object(), json::object(), content, adrastea::buffer_sequence());
         session->client->sendOnShell(std::move(req));
@@ -954,6 +1176,7 @@ namespace themisto
         }
         const std::string msgId = request.header.value("msg_id", "");
         const std::string type = request.header.value("msg_type", "");
+        if (!kOnlyLook.contains(type)) session->variables->changed();
         if (type == "complete_request" || type == "inspect_request")
         {
             return answerForBusy(*session, request.header, request.content, client, true) ||
@@ -1018,6 +1241,7 @@ namespace themisto
             const json request = content.is_object() ? content : json::object();
             return answerForBusy(*session, header, request, client, waitForCell) || passOn(sessionId, header, request, client);
         }
+        if (!kOnlyLook.contains(msgType)) session->variables->changed();
         // (a comm_* message has no reply)
         if (msgType.ends_with("_request")) session->hub->expectReply(msgId, client);
 
@@ -1228,6 +1452,9 @@ namespace themisto
         // stop this session and create a brand new one just to pick a
         // different R.
         SessionOptions options = newOptions.has_value() ? *newOptions : session->options;
+        options.owner = session->options.owner;
+        options.app = session->options.app;
+        options.limits = options.limits.within(session->options.limits); // a restart is no way around them
         stopSession(id, true);
 
         session->hub->notify(SessionEvent::KernelRestarting, "");

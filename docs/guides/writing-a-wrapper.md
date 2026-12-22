@@ -1,6 +1,6 @@
 # A wrapper in another language
 
-Themisto does the managing; a client library only turns its messages into its own language's events and promises. `lib/` is the one for JavaScript. Any language with HTTP, WebSockets and JSON can have another: [`examples/python-client/jovian.py`](../../examples/python-client/jovian.py) is one in Python, under a hundred lines.
+Themisto does the managing; a client library only turns its messages into its own language's events and promises. `lib/` is the one for JavaScript. Any language with HTTP, WebSockets and JSON can have another: [`examples/python-client/jovian.py`](../../examples/python-client/jovian.py) is one in Python, about a hundred lines.
 
 The rule: **what a second language would have to write again belongs in Themisto.**
 
@@ -8,10 +8,23 @@ The rule: **what a second language would have to write again belongs in Themisto
 |---|---|
 | Finds R, Python and Stata, starts and watches the kernels | Starts Themisto, or is given the address of one that runs |
 | Queues what clients run, one at a time, with timeouts, interrupts and `stopOnError` | Sends `execute`, waits for `executed` |
-| Keeps the history of a session | Asks for it |
+| Keeps the history of a session, on disk too | Asks for it |
+| Runs code for a client that has no WebSocket, or does not wait | Sends `POST …/execute`, or `…/jobs` |
+| Keeps kernels started ahead, holds sessions to their limits | Passes the options on |
+| Serves Shiny apps to visitors, starts them, watches them | Nothing |
 | Lists variables, reads tables, calls R's package and help functions, starts Shiny apps | Sends `ask`, waits for `answer` |
 | Installs R and Python packages | Reads the lines of `POST /installs/:what` |
 | Keeps output while no client is there, tells clients of restarts | Passes on what arrives |
+
+## The shortest one
+
+With HTTP alone, for code whose output can wait until it has ended: start Themisto, `POST /sessions`, and
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" -d '{"code":"summary(cars)"}' http://127.0.0.1:$PORT/sessions/$ID/execute
+```
+
+answers with all that came of it ([Protocol](../protocol.md#post-sessionsidexecute-and-jobs)). `"stream": true` has the output come line by line, and `/jobs` answers at once. What needs the WebSocket: answering `readline()`, comms, completion, being told of a restart, and seeing what others run.
 
 ## What to write
 

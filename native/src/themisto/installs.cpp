@@ -13,6 +13,7 @@ namespace themisto
         // `uses` is asked of each session at once: an answer can take a while.
         std::vector<std::string> sessionsOn(SessionRegistry& registry, const std::string& library, const std::function<bool(const Session&)>& uses)
         {
+            registry.stopWarmOn(library); // nobody's: they are in no one's way
             std::vector<std::pair<std::string, std::future<bool>>> asked;
             int starting = 0;
             for (const auto& session : registry.sessions())

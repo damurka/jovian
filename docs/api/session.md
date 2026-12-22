@@ -32,6 +32,18 @@ Runs `code`. The supervisor queues the calls, together with those of the session
 
 `ExecutionResult.output` holds every iopub message the execution produced (`stream`, `execute_result`, `display_data`, `update_display_data`, `clear_output`, `error`), in arrival order. It does **not** contain `status` messages.
 
+### `submit(code, options?): Promise<Job>`
+
+Has the supervisor run `code` with nobody waiting for it: in the same queue, with the options of `execute()`, but no timeout unless you give one. It goes on when this process ends.
+
+```typescript
+const job = await session.submit('fit <- slow_model(data)', { id: 'fit' });   // `id`: yours, or a random one
+// now, or in another process that attached to the session
+const { status, output, error } = await session.job('fit').wait();            // { timeout } to look in between
+```
+
+`job.status()` answers at once, `job.wait()` when it has ended (it does not reject when the code failed: see `status`), and `job.cancel()` takes it out of the queue or interrupts it. `session.jobs()` lists them. `output` is as in a notebook file, not `JupyterMessage`s. The session keeps its 200 newest jobs that have ended; a job ends with its session. See [`JobResult`](types.md#jobresult).
+
 ### `interrupt(options?: { timeout?: number }): Promise<boolean>`
 
 Sends `interrupt_request` on the control channel. Resolves `true` if the kernel acknowledged (`interrupt_reply` with `status: 'ok'`), `false` if not within `timeout` (default 5 000 ms) or the session is gone — it **never rejects**. The interrupt is real: the kernel services its control channel on a watcher thread while code runs, so it is answered immediately even mid-execution and running code is broken out of like Ctrl-C (R: an interrupt condition; Python: `KeyboardInterrupt`). The interrupted `execute()` resolves with `success: false`; the kernel stays usable. Interrupting an idle kernel does nothing. See [Interrupting](../guides/interrupting.md) for limits.

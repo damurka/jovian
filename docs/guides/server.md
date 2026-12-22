@@ -20,12 +20,16 @@ It prints one line of JSON when it is ready, with its `url` and `token` (a rando
 | `--jupyter` | Also serve the [Jupyter Server API](#the-jupyter-server-api). |
 | `--root-dir <folder>` | The files that API gives access to. Default: the current folder. Implies `--jupyter`. |
 | `--allow-origin <list>` | The web pages that may connect, separated by commas: `https://app.example.com`, `self` (pages of Themisto's own address), `*`. |
+| `--apps <path>` | Serve [Shiny apps](hosting.md): a folder of them, or a JSON file. |
+| `--max-memory-mb <n>`, `--max-running-seconds <n>`, `--max-sessions <n>` | [Limits](#limits). |
+| `--history-dir <folder>`, `--history-days <n>` | Keep what sessions ran [on disk](history.md#on-disk). |
+| `--warm-kernels <n>` | Keep that many kernels (at most 32) [started ahead](sessions-lifecycle.md#kernels-kept-warm). |
 | `--jupyterhub` | Run as a [JupyterHub](#jupyterhub) user's server. |
 | `--replay-buffer-mb <n>` | Output kept for a session while no client is connected (default 64; the oldest is dropped first). |
 | `--max-client-buffer-mb <n>` | A client that falls this far behind is disconnected (default 512; 0: never). |
 | `--hash-password` | Read a password from stdin, print its hash, and exit. |
 
-With any of `--host`, `--port`, `--base-url`, `--jupyter`, `--root-dir`, `--allow-origin`, `--jupyterhub` or a password, everything is served on **one port**, the WebSockets included.
+With any of `--host`, `--port`, `--base-url`, `--jupyter`, `--root-dir`, `--allow-origin`, `--apps`, `--jupyterhub` or a password, everything is served on **one port**, the WebSockets included.
 
 ## Who gets in
 
@@ -84,6 +88,16 @@ c.Spawner.cmd = ['/path/to/themisto', '--jupyterhub']
 Themisto takes its address, its path and its secrets from the environment JupyterHub sets. People log in through the hub, only tokens the hub knows are accepted, and only for users the hub lets into that server. It tells the hub every five minutes when it was last used, a running cell counting as use, so the hub can stop idle servers.
 
 Requires JupyterHub 3 or newer. Not supported: `internal_ssl`, and access given to a group (`access:servers!group=`).
+
+## Limits
+
+None is set unless you ask. A session may ask for less with `limits` (`{"memoryMb", "runningSeconds"}`), never for more, a restart included.
+
+- **`--max-memory-mb`**: of a kernel and the programs it starts. An R or Python that needs more gets its own out-of-memory error, or ends. Windows and Linux; on macOS there is no such limit, and Themisto does not pretend otherwise. On Linux it holds for each process by itself, not for all together.
+- **`--max-running-seconds`**: how long one execution may take, whatever its own `timeout`. It is interrupted then. A kernel that is still at it 10 seconds later is ended, and its clients are told why.
+- **`--max-sessions`**: for each user: with JupyterHub by name; everyone who has the token or the password is one user. One more is refused with 429.
+
+Shiny apps have the memory limit too, but they may run for as long as they like and count as no user's sessions.
 
 ## Several clients on one kernel
 

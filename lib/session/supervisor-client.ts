@@ -1,8 +1,8 @@
 import { spawn, type ChildProcess } from 'child_process';
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'fs';
 import { createInterface } from 'readline';
-import { dirname } from 'path';
-import type { EngineOptions, SessionStatusInfo } from '../types/index.js';
+import { dirname, resolve as resolvePath } from 'path';
+import type { EngineOptions, SessionManagerOptions, SessionStatusInfo } from '../types/index.js';
 import { Logger } from '../utils/logger.js';
 import { supervisorExecutable } from './native-paths.js';
 import { install, supervisorRequest, type InstallListener } from './supervisor-http.js';
@@ -57,7 +57,8 @@ export function buildSessionOptionsBody(options: Partial<EngineOptions>): Record
         kernelEnv: options.kernelEnv,
         kernelInterruptMode: options.kernelInterruptMode,
         workingDirectory: options.workingDirectory,
-        queueSize: options.queueSize
+        queueSize: options.queueSize,
+        limits: options.limits
     };
 }
 
@@ -67,10 +68,23 @@ export function givenOptions(listed: Partial<EngineOptions> | undefined): Partia
         value !== undefined && value !== null && value !== '' && !(typeof value === 'object' && Object.keys(value).length === 0)));
 }
 
-/** `given`, with what the supervisor used (the runtime it found) where it says nothing. */
+/** `given`, with what the supervisor used (the runtime it found) where it says nothing, and the limits that hold. */
 export function withUsed(given: EngineOptions, used: Partial<EngineOptions> | undefined): EngineOptions {
-    const added = Object.entries(used ?? {}).filter(([name]) => !given[name as keyof EngineOptions]);
+    const added = Object.entries(used ?? {}).filter(([name]) => name === 'limits' || !given[name as keyof EngineOptions]);
     return { ...given, ...Object.fromEntries(added) };
+}
+
+/** The supervisor's command line for what a SessionManager is asked for. */
+export function supervisorArgs({ limits, warmKernels, history, apps }: SessionManagerOptions): string[] {
+    const args: [string, string | number | undefined][] = [
+        ['--max-memory-mb', limits?.memoryMb],
+        ['--max-running-seconds', limits?.runningSeconds],
+        ['--warm-kernels', warmKernels],
+        ['--history-dir', history && resolvePath(history.folder)],
+        ['--history-days', history?.days],
+        ['--apps', apps && resolvePath(apps)]
+    ];
+    return args.flatMap(([name, value]) => value === undefined ? [] : [name, String(value)]);
 }
 
 /** Where a running supervisor listens, and the token its API requires. */
@@ -141,17 +155,20 @@ export class SupervisorClient {
     private readonly forwardKernelOutput: boolean;
     private readonly persistent: PersistentSupervisorOptions | undefined;
     private readonly busyHelper: boolean;
+    // Of its command line
+    private readonly args: string[];
     // The supervisor's stderr is where every kernel's start-up output ends up
     // ([elara] ..., [carpo] ...). It is kept, not printed, unless asked for,
     // and attached to the error when a kernel fails to start or exits
     // unexpectedly.
     private readonly recentOutput: { text: string; at: number }[] = [];
 
-    constructor(logger: Logger, options: { forwardKernelOutput?: boolean; persistent?: PersistentSupervisorOptions | undefined; busyHelper?: boolean } = {}) {
+    constructor(logger: Logger, options: { forwardKernelOutput?: boolean; persistent?: PersistentSupervisorOptions | undefined; busyHelper?: boolean; args?: string[] } = {}) {
         this.logger = logger;
         this.forwardKernelOutput = options.forwardKernelOutput ?? false;
         this.persistent = options.persistent;
         this.busyHelper = options.busyHelper ?? true;
+        this.args = options.args ?? [];
     }
 
     private sessionBody(options: Partial<EngineOptions>): Record<string, unknown> {
@@ -286,7 +303,7 @@ export class SupervisorClient {
             const exePath = supervisorExecutable();
             this.logger.debug(`Spawning supervisor process from: ${exePath}`);
 
-            const args = this.persistent ? ['--idle-shutdown-minutes', String(this.persistent.idleShutdownMinutes)] : [];
+            const args = [...(this.persistent ? ['--idle-shutdown-minutes', String(this.persistent.idleShutdownMinutes)] : []), ...this.args];
             // Persistent: its output (the kernels' start-up lines) goes to a
             // log file beside the state file instead of a pipe, which would
             // outlive this process (and, on Windows, trips libuv when a

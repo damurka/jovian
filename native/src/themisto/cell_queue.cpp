@@ -15,6 +15,7 @@ namespace themisto
         constexpr const char* kAborted = "Execution aborted: an earlier execution failed with stopOnError";
         constexpr const char* kEnded = "The session's kernel has ended; a restart starts a new one";
         constexpr const char* kStopping = "the session was stopped";
+        constexpr const char* kCancelledCell = "Execution cancelled";
 
         json executed(const std::string& id, const std::string& status)
         {
@@ -89,6 +90,11 @@ namespace themisto
 
     std::string CellQueue::add(Cell cell)
     {
+        if (m_timing.longest > 0ms && (cell.timeout <= 0ms || cell.timeout > m_timing.longest))
+        {
+            cell.timeout = m_timing.longest;
+            cell.interruptOnTimeout = true;
+        }
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             if (std::string why = refusal(); !why.empty()) return why;
@@ -150,6 +156,37 @@ namespace themisto
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         return m_running.has_value() || !m_waiting.empty();
+    }
+
+    bool CellQueue::full() const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_waiting.size() >= m_maxSize;
+    }
+
+    bool CellQueue::cancel(const std::string& id)
+    {
+        std::optional<Cell> removed;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            const auto waiting = std::find_if(m_waiting.begin(), m_waiting.end(), [&](const Item& item) { return item.cell && item.cell->id == id; });
+            if (waiting != m_waiting.end())
+            {
+                removed = std::move(waiting->cell);
+                m_waiting.erase(waiting);
+            }
+            else if (m_running && m_running->item.cell && m_running->item.cell->id == id && !m_running->reply && m_running->interrupt.empty())
+            {
+                m_running->cancelled = true;
+                // Before the kernel has begun on it, an interrupt would hit whatever it is doing: see() has it wait.
+                if (m_running->timed) m_running->deadline = Clock::now();
+                ++m_changes;
+            }
+            else return false;
+        }
+        if (removed) m_outside.tell(removed->client, failed(id, "cancelled", kCancelledCell));
+        else m_changed.notify_all();
+        return true;
     }
 
     void CellQueue::pump()
@@ -214,7 +251,8 @@ namespace themisto
                     if (state == "busy" && !running.timed)
                     {
                         running.timed = true;
-                        if (running.item.cell->timeout > 0ms) running.deadline = Clock::now() + running.item.cell->timeout;
+                        if (running.cancelled) running.deadline = Clock::now();
+                        else if (running.item.cell->timeout > 0ms) running.deadline = Clock::now() + running.item.cell->timeout;
                     }
                 }
                 else if (type == "error") running.error = textAt(message.content(), "evalue");
@@ -271,10 +309,11 @@ namespace themisto
         const Cell cell = *running.item.cell;
         if (!running.reply)
         {
-            const bool interrupting = cell.interruptOnTimeout;
+            const bool cancelled = running.cancelled;
+            const bool interrupting = cell.interruptOnTimeout || cancelled;
             const std::uint64_t number = running.item.number;
-            const std::string why = "Execution timed out after " + std::to_string(cell.timeout.count()) + "ms" +
-                                    (interrupting ? " (the kernel was interrupted)" : "");
+            const std::string why = cancelled ? std::string(kCancelledCell)
+                : "Execution timed out after " + std::to_string(cell.timeout.count()) + "ms" + (interrupting ? " (the kernel was interrupted)" : "");
             std::string interrupt;
             if (interrupting)
             {
@@ -285,7 +324,7 @@ namespace themisto
             }
             else m_running.reset();
             lock.unlock();
-            m_outside.tell(cell.client, failed(cell.id, "timeout", why));
+            m_outside.tell(cell.client, failed(cell.id, cancelled ? "cancelled" : "timeout", why));
             if (interrupting) m_outside.interrupt(interrupt, gaveUp(number));
             lock.lock();
             return true;
@@ -373,8 +412,12 @@ namespace themisto
                 { "time", std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count() }
             };
             if (content.contains("execution_count")) about["executionCount"] = content["execution_count"];
-            m_entries.push_back({ parent, std::move(about), {}, 0 });
+            Entry entry;
+            entry.id = parent;
+            entry.about = std::move(about);
+            m_entries.push_back(std::move(entry));
             if (m_entries.size() > kMaxEntries) m_entries.pop_front();
+            saveLocked(); // that it was run, should this process not live to see its end; and what came late of others
             return;
         }
         // the newest first: it is nearly always that one
@@ -394,6 +437,24 @@ namespace themisto
             entry.messages.erase(oldest);
             entry.about["truncated"] = true;
         }
+        entry.unsaved = true;
+        const bool over = entry.replied && entry.idle;
+        entry.replied = entry.replied || type == "execute_reply";
+        entry.idle = entry.idle || (type == "status" && textAt(message.content(), "execution_state") == "idle");
+        if (!over && entry.replied && entry.idle) saveLocked();
+    }
+
+    std::string ExecutionHistory::toJson(const Entry& entry)
+    {
+        std::string text = entry.about.dump(-1, ' ', false, json::error_handler_t::replace);
+        text.back() = ','; // in place of the closing brace
+        text += "\"messages\":[";
+        for (std::size_t i = 0; i < entry.messages.size(); ++i)
+        {
+            if (i > 0) text += ',';
+            text += *entry.messages[i].frame.data;
+        }
+        return text + "]}";
     }
 
     std::string ExecutionHistory::toJson() const
@@ -403,16 +464,43 @@ namespace themisto
         for (const Entry& entry : m_entries)
         {
             if (text.size() > 1) text += ',';
-            text += entry.about.dump(-1, ' ', false, json::error_handler_t::replace);
-            text.back() = ','; // in place of the closing brace
-            text += "\"messages\":[";
-            for (std::size_t i = 0; i < entry.messages.size(); ++i)
-            {
-                if (i > 0) text += ',';
-                text += *entry.messages[i].frame.data;
-            }
-            text += "]}";
+            text += toJson(entry);
         }
         return text + "]";
+    }
+
+    void ExecutionHistory::keepIn(std::shared_ptr<HistoryStore> store, const std::string& sessionId, const json& about)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_store = std::move(store);
+        m_sessionId = sessionId;
+        m_firstLine = json{ { "session", about } }.dump(-1, ' ', false, json::error_handler_t::replace) + "\n";
+    }
+
+    void ExecutionHistory::save()
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        saveLocked();
+    }
+
+    void ExecutionHistory::saveLocked()
+    {
+        if (!m_store) return;
+        // Written lines are only ever added, until they are many more than what they say: then all of it, anew.
+        const bool anew = !m_begun || m_linesWritten > 4 * kMaxEntries || m_bytesWritten > kMaxStoredBytes;
+        if (anew) m_linesWritten = m_bytesWritten = 0;
+        std::string lines = anew ? m_firstLine : "";
+        for (Entry& entry : m_entries)
+        {
+            if (!entry.unsaved && !anew) continue;
+            lines += HistoryStore::line(entry.id, toJson(entry));
+            entry.unsaved = false;
+            ++m_linesWritten;
+        }
+        if (lines.empty() || (!m_begun && m_entries.empty())) return;
+        m_begun = true;
+        m_bytesWritten += lines.size();
+        if (anew) m_store->replace(m_sessionId, std::move(lines));
+        else m_store->append(m_sessionId, std::move(lines));
     }
 }

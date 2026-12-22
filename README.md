@@ -112,6 +112,7 @@ See [`tools/playground/README.md`](tools/playground/README.md).
 | [Architecture](docs/architecture/overview.md) | Components, process and thread model, message flows. |
 | [Themisto as a server](docs/guides/server.md) | Browsers, other machines, the Jupyter Server API, JupyterHub: who gets in, and how to open it. |
 | [Protocol](docs/protocol.md) | Jupyter messages supported, Themisto's HTTP API and WebSocket frames. |
+| [Hosting Shiny apps](docs/guides/hosting.md) | Themisto serves a folder of apps to visitors: it starts, watches and stops them. |
 | [A wrapper in another language](docs/guides/writing-a-wrapper.md) | What a client library has to do, and what Themisto does for it; with a small one in Python. |
 | [API reference](docs/api/README.md) | `SessionManager`, `Session`, `Comm`, options and result types. |
 | Guides | [Interactive input](docs/guides/interactive-input.md) · [Interrupting](docs/guides/interrupting.md) · [Comms](docs/guides/comms.md) · [History](docs/guides/history.md) · [Session lifecycle](docs/guides/sessions-lifecycle.md) · [Jovian and Jupyter](docs/guides/jupyter.md) · [R, Python and Stata environments](docs/guides/environments.md) · [Playground](docs/guides/playground.md) |

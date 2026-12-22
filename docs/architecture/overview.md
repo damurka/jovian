@@ -205,7 +205,7 @@ native/
 │   ├── elara/      r/ (routine.cpp, r_dynlib, interpreter_r.cpp) · bridge/ · elara.cpp
 │   ├── carpo/      py/ (py_dynlib) · interpreter_py.cpp · bridge/ · carpo.cpp
 │   ├── callisto/   stata/ (stata_dynlib, stata_text) · interpreter_stata.cpp · bridge/ · callisto.cpp
-│   └── themisto/   main.cpp · session_registry · session_hub · cell_queue · session_asks · kernel_process · http_api · ws_relay
+│   └── themisto/   main.cpp · session_registry · session_hub · cell_queue · session_asks · jobs · history_store · warm_kernels · app_host · app_proxy · kernel_process · http_api · ws_relay
 └── test/           adrastea/ · elara/ · carpo/ · callisto/ · themisto/   (GoogleTest, one CTest entry per feature)
 lib/                session/ (SessionManager, Session, Comm, SupervisorClient) · messaging/ · handlers/
                     · middleware/ · utils/ · types/

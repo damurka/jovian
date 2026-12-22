@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <optional>
 #include <string>
 #include <thread>
@@ -30,12 +31,16 @@ namespace themisto
         void finished(const std::string& msgId, std::optional<RSessionState> state);
         bool any() const;
         bool isRunning(const std::string& msgId) const;
+        // One that may run as long as it likes, whatever the session's limit: an app.
+        void setUnlimited(const std::string& msgId);
+        bool isUnlimited(const std::string& msgId) const;
         // What the session has attached and defined: as it last said, and what the cells now running do, read from their code.
         RSessionState state() const;
 
     private:
         mutable std::mutex m_mutex;
         std::map<std::string, RCodeFacts> m_running;
+        std::set<std::string> m_unlimited;
         RSessionState m_state;
     };
 

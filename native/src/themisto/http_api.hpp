@@ -11,6 +11,7 @@
 #include <httplib.h>
 
 #include "activity.hpp"
+#include "app_host.hpp"
 #include "auth.hpp"
 #include "client_connection.hpp"
 #include "jupyter_api.hpp"
@@ -40,7 +41,11 @@ namespace themisto
         // Log browsers in through JupyterHub (which is then also one of `authenticators`) instead of our own page.
         std::shared_ptr<JupyterHub> hub;
         std::size_t maxQueuedBytes = Outbox::kDefaultMaxQueued;
+        // Serves these at <base>apps/<name>/. A login (its cookie) is then for them alone.
+        std::shared_ptr<AppHost> apps;
     };
+
+    class AppProxy;
 
     // Everything on the HTTP port: the REST surface for session lifecycle
     // (create/list/get/delete/restart), and, when the options say so, the
@@ -69,15 +74,21 @@ namespace themisto
         // Lets a request through (Unhandled) or answers it.
         HandlerResponse admit(const httplib::Request& req, httplib::Response& res);
         std::optional<Identity> identify(const httplib::Request& req);
+        std::string nameOf(const httplib::Request& req) { return identify(req).value_or(Identity{ "user" }).name; }
         bool hasLoginPage() const { return !m_options.hub && !m_options.authenticators.empty() && m_options.origins.any(); }
+        bool cookieCounts(const httplib::Request& req) const;
+        bool isPublicApp(const httplib::Request& req) const;
         std::string cookieName() const;
         // The Set-Cookie value; an empty `value` removes the cookie.
         std::string cookie(const httplib::Request& req, const std::string& name, const std::string& value) const;
 
         void mountSessions();
         void mountKernelCalls();
+        void mountJobs();
+        void mountHistory();
         void mountInstalls();
         void mountWebSockets();
+        void mountApps();
         void mountLogin();
         void mountHubLogin();
         void serveWebSocket(httplib::ws::WebSocket& ws, const std::string& sessionId, ClientConnection::Protocol protocol);
@@ -90,6 +101,7 @@ namespace themisto
         LoginSessions m_logins;
         LoginLimiter m_limiter;
         std::unique_ptr<JupyterApi> m_jupyter;
+        std::unique_ptr<AppProxy> m_appProxy;
         std::function<void()> m_onShutdown;
         int m_port = 0;
         httplib::Server m_server;

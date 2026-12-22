@@ -33,6 +33,7 @@ namespace themisto
         Lease hold(const std::string& library);
         // A session is being started on it, once nothing holds it. Nothing when cancelled.
         Lease start(const std::string& library, const std::function<void()>& onWait, const std::function<bool()>& cancelled);
+        bool held(const std::string& library) const;
         // How many are.
         int starting(const std::string& library) const;
 

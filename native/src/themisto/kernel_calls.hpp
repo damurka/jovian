@@ -39,6 +39,8 @@ namespace themisto
         std::function<bool()> cancelled = {};
         // The request's id, which its output names; made up when empty.
         std::string id = {};
+        // Not held to the session's limit on running time.
+        bool unlimited = false;
     };
 
     // Runs code in a session and gives the execute_reply's content, once its output has arrived too. The session's
@@ -52,7 +54,8 @@ namespace themisto
     // A method of hera's (.jv.rpc.*) in an R session, `args` an object: its result as JSON text.
     std::string callR(SessionRegistry& registry, const std::string& sessionId, const std::string& method, const json& args, const KernelWait& wait);
 
-    // A session's variables (R, Python), or its dataset's description (Stata), as JSON text.
+    // A session's variables (R, Python), or its dataset's description (Stata), as JSON text. As it was the last time
+    // (RememberedVariables), when nothing can have changed since: the kernel isn't asked then.
     std::string listVariables(SessionRegistry& registry, const std::string& sessionId, const KernelWait& wait);
     // Rows of a table in the session, `request` being {name, start, count}, or, for Stata, {start, count, variables, formatted}.
     std::string readTable(SessionRegistry& registry, const std::string& sessionId, const json& request, const KernelWait& wait);

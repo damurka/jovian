@@ -52,6 +52,13 @@ class Session:
         """How it ended; `on_message` gets what the kernel sends meanwhile."""
         return self._send('executed', on_message, type='execute', code=code, options=options)
 
+    def submit(self, code, **options):
+        """Runs it with nobody waiting; job() has what came of it, also for another client."""
+        return self.jovian.request('POST', f'/sessions/{self.id}/jobs', {'code': code, **options})['id']
+
+    def job(self, id, wait=0):
+        return self.jovian.request('GET', f'/sessions/{self.id}/jobs/{id}?wait={wait}')
+
     def ask(self, what, **args):
         answer = self._send('answer', lambda message: None, type='ask', what=what, args=args)
         if 'error' in answer:
@@ -86,5 +93,7 @@ if __name__ == '__main__':
         print(r.execute('Sys.sleep(60)', timeout=500)['error'])
         print([(v['name'], v['type'], v['summary']) for v in r.ask('variables')])
         print([entry['code'] for entry in r.ask('history')])
+        job = r.job(r.submit('cat("in the background")'), wait=10000)
+        print(job['status'], job['output'][0]['text'])
     finally:
         jovian.close()

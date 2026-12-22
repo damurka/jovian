@@ -51,6 +51,9 @@ namespace themisto
         // What the kernel registers as (--registration-id); the registration listener accepts only that
         std::string registrationId;
         std::string key;
+        // Of memory, for the process and those it starts (on Linux, for each of them); 0: no limit. Asking for more
+        // fails, as on a computer without it: R says "cannot allocate vector of size ...". Not on macOS.
+        std::uint64_t memoryLimitBytes = 0;
     };
 
     // Spawns/owns one `elara` child process. Deliberately minimal --
@@ -71,6 +74,8 @@ namespace themisto
         void start();
         bool isAlive() const;
         void kill();
+        // Ends the process at once, from any thread that keeps kill() from being called meanwhile.
+        void terminate();
         // Interrupts a kernel started with interruptBySignal (see above);
         // false when it wasn't, or the process is gone.
         bool interrupt();

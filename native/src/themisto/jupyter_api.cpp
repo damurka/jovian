@@ -71,16 +71,17 @@ namespace themisto
     {
     }
 
-    std::string JupyterApi::startKernel(const std::string& name, const std::string& path)
+    std::string JupyterApi::startKernel(const std::string& name, const std::string& path, const std::string& owner)
     {
         SessionOptions options;
+        options.owner = owner;
         options.kernelName = name.empty() ? m_registry.kernelSpecs().defaultName(m_registry.kernelSpecs().list()) : name;
         if (options.kernelName.empty()) throw ApiError(500, "no kernel is installed");
         if (!m_registry.kernelSpecs().find(options.kernelName)) throw ApiError(400, "no kernel named '" + options.kernelName + "' is installed");
         options.workingDirectory = m_contents.folderOf(path).string();
         std::string error;
         const std::string id = m_registry.createSession(options, error);
-        if (id.empty()) throw ApiError(500, error);
+        if (id.empty()) throw ApiError(SessionRegistry::isLimit(error) ? 429 : 500, error);
         return id;
     }
 
@@ -137,7 +138,7 @@ namespace themisto
         return list;
     }
 
-    json JupyterApi::createDocument(const json& body)
+    json JupyterApi::createDocument(const json& body, const std::string& owner)
     {
         Document document;
         document.path = text(body, "path");
@@ -154,7 +155,7 @@ namespace themisto
         }
         const json kernel = body.value("kernel", json::object());
         document.kernelId = text(kernel, "id");
-        if (document.kernelId.empty()) document.kernelId = startKernel(text(kernel, "name"), document.path);
+        if (document.kernelId.empty()) document.kernelId = startKernel(text(kernel, "name"), document.path, owner);
         else (void)kernelModel(document.kernelId); // 404 when it is not there
         document.id = adrastea::newGuid().toString();
         {
@@ -164,7 +165,7 @@ namespace themisto
         return documentModel(document);
     }
 
-    json JupyterApi::updateDocument(const std::string& id, const json& body)
+    json JupyterApi::updateDocument(const std::string& id, const json& body, const std::string& owner)
     {
         Document document = documentById(id);
         if (body.contains("path")) document.path = text(body, "path");
@@ -179,7 +180,7 @@ namespace themisto
         }
         else if (const std::string name = text(kernel, "name"); !name.empty())
         {
-            document.kernelId = startKernel(name, document.path);
+            document.kernelId = startKernel(name, document.path, owner);
         }
         {
             std::lock_guard<std::mutex> lock(m_mutex);
@@ -284,9 +285,9 @@ namespace themisto
             }
             send(res, 200, list);
         }));
-        server.Post(api + "/kernels", guarded([this](const Req& req, Res& res) {
+        server.Post(api + "/kernels", guarded([this, identify](const Req& req, Res& res) {
             const json body = bodyOf(req);
-            const std::string id = startKernel(text(body, "name"), text(body, "path"));
+            const std::string id = startKernel(text(body, "name"), text(body, "path"), identify(req).name);
             res.set_header("Location", m_base + "api/kernels/" + id);
             send(res, 201, kernelModel(id));
         }));
@@ -310,9 +311,9 @@ namespace themisto
 
         // ---- sessions ----
         server.Get(api + "/sessions", guarded([this](const Req&, Res& res) { send(res, 200, listDocuments()); }));
-        server.Post(api + "/sessions", guarded([this](const Req& req, Res& res) { send(res, 201, createDocument(bodyOf(req))); }));
+        server.Post(api + "/sessions", guarded([this, identify](const Req& req, Res& res) { send(res, 201, createDocument(bodyOf(req), identify(req).name)); }));
         server.Get(api + "/sessions/([^/]+)", guarded([this](const Req& req, Res& res) { send(res, 200, documentModel(documentById(req.matches[1]))); }));
-        server.Patch(api + "/sessions/([^/]+)", guarded([this](const Req& req, Res& res) { send(res, 200, updateDocument(req.matches[1], bodyOf(req))); }));
+        server.Patch(api + "/sessions/([^/]+)", guarded([this, identify](const Req& req, Res& res) { send(res, 200, updateDocument(req.matches[1], bodyOf(req), identify(req).name)); }));
         server.Delete(api + "/sessions/([^/]+)", guarded([this](const Req& req, Res& res) {
             removeDocument(req.matches[1]);
             res.status = 204;

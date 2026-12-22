@@ -1,6 +1,7 @@
 #include "http_api.hpp"
 
 #include "access.hpp"
+#include "app_proxy.hpp"
 #include "kernel_calls.hpp"
 #include "python_packages.hpp"
 #include "session_asks.hpp"
@@ -12,48 +13,6 @@ namespace themisto
 {
     namespace
     {
-        SessionOptions parseSessionOptions(const json& body)
-        {
-            SessionOptions options;
-            options.kernelType = body.value("kernelType", "r");
-            options.rHome = body.value("rHome", "");
-            options.rPath = body.value("rPath", "");
-            options.rLibs = body.value("rLibs", "");
-            options.pandocPath = body.value("pandocPath", "");
-            options.pythonHome = body.value("pythonHome", "");
-            options.pythonPath = body.value("pythonPath", "");
-            options.venvPath = body.value("venvPath", "");
-            options.stataHome = body.value("stataHome", "");
-            options.stataEdition = body.value("stataEdition", "");
-            options.arkPath = body.value("arkPath", "");
-            options.kernelName = body.value("kernelName", "");
-            if (body.contains("kernelArgv") && body["kernelArgv"].is_array())
-            {
-                for (const auto& arg : body["kernelArgv"])
-                {
-                    if (arg.is_string())
-                    {
-                        options.kernelArgv.push_back(arg.get<std::string>());
-                    }
-                }
-            }
-            options.kernelInterruptMode = body.value("kernelInterruptMode", "");
-            if (body.contains("kernelEnv") && body["kernelEnv"].is_object())
-            {
-                for (const auto& [name, value] : body["kernelEnv"].items())
-                {
-                    if (value.is_string())
-                    {
-                        options.kernelEnv[name] = value.get<std::string>();
-                    }
-                }
-            }
-            options.workingDirectory = body.value("workingDirectory", "");
-            options.busyHelper = body.value("busyHelper", true);
-            options.queueSize = body.value("queueSize", options.queueSize);
-            return options;
-        }
-
         void sendJson(httplib::Response& res, int status, const json& body)
         {
             res.status = status;
@@ -65,7 +24,8 @@ namespace themisto
         {
             try
             {
-                res.set_content(ask(), "application/json");
+                std::string answer = ask();
+                if (!answer.empty()) res.set_content(std::move(answer), "application/json"); // else it is on its way
             }
             catch (const CallError& e)
             {
@@ -90,32 +50,8 @@ namespace themisto
         }
     }
 
-    // A WebSocket's Close frame can only be sent through close(), which then
-    // waits for the client's answer by reading the connection -- something a
-    // thread of its own already does (serveWebSocket()). send_frame() only
-    // sends; it is private, and an explicit instantiation may name it.
     namespace
     {
-        template <auto Member>
-        struct SendFrame
-        {
-            friend bool sendFrame(httplib::ws::WebSocket& ws, httplib::ws::Opcode opcode, const char* data, std::size_t size)
-            {
-                return (ws.*Member)(opcode, data, size, true);
-            }
-        };
-        bool sendFrame(httplib::ws::WebSocket& ws, httplib::ws::Opcode opcode, const char* data, std::size_t size);
-        template struct SendFrame<&httplib::ws::WebSocket::send_frame>;
-
-        void sendClose(httplib::ws::WebSocket& ws, int code, const std::string& reason)
-        {
-            std::string payload;
-            payload += static_cast<char>((code >> 8) & 0xff);
-            payload += static_cast<char>(code & 0xff);
-            payload += reason.substr(0, 120); // a control frame holds 125 bytes
-            sendFrame(ws, httplib::ws::Opcode::Close, payload.data(), payload.size());
-        }
-
         void refuse(httplib::Response& res, int status, const std::string& why)
         {
             // "error" is what our own clients read, "message" what Jupyter's do
@@ -171,6 +107,8 @@ namespace themisto
 
         mountSessions();
         mountKernelCalls();
+        mountJobs();
+        mountHistory();
         mountInstalls();
         if (m_options.webSockets) mountWebSockets();
         if (m_options.jupyterRoot)
@@ -178,6 +116,7 @@ namespace themisto
             m_jupyter = std::make_unique<JupyterApi>(registry, activity, *m_options.jupyterRoot);
             m_jupyter->mount(m_server, m_options.base, [this](const httplib::Request& req) { return identify(req).value_or(Identity{ "user" }); });
         }
+        if (m_options.apps) mountApps();
         if (hasLoginPage()) mountLogin();
         if (m_options.hub) mountHubLogin();
     }
@@ -212,7 +151,7 @@ namespace themisto
         // What someone not logged in yet needs
         const bool open = (hasLoginPage() && req.path == m_options.base + "login") ||
                           (m_options.hub && req.path == percentDecode(m_options.hub->settings().callbackUrl));
-        if (open) return HandlerResponse::Unhandled;
+        if (open || isPublicApp(req)) return HandlerResponse::Unhandled;
 
         if (identify(req))
         {
@@ -221,7 +160,7 @@ namespace themisto
         }
 
         // A person's browser is shown where to log in; anything else is told no.
-        if (req.method == "GET" && !isUpgrade(req) && req.get_header_value("Accept").find("text/html") != std::string::npos)
+        if (cookieCounts(req) && req.method == "GET" && !isUpgrade(req) && req.get_header_value("Accept").find("text/html") != std::string::npos)
         {
             const std::string next = percentEncode(req.path);
             if (hasLoginPage())
@@ -258,6 +197,7 @@ namespace themisto
         // A login's cookie, which the browser sends with every request to this server, whichever page made it: so
         // one that does something, or opens a WebSocket (which no other rule of the browser's stops), has to come
         // from a page we trust, and say so.
+        if (!cookieCounts(req)) return std::nullopt;
         auto value = cookieValue(req.get_header_value("Cookie"), cookieName());
         if (!value) return std::nullopt;
         const bool harmless = (req.method == "GET" || req.method == "HEAD") && !isUpgrade(req);
@@ -268,6 +208,21 @@ namespace themisto
         // the hub may have logged the user out, or taken their access away, since
         if (!login->hubToken.empty()) return m_options.hub ? m_options.hub->fromToken(login->hubToken) : std::nullopt;
         return login->identity;
+    }
+
+    // With apps, the pages this server's address serves are the apps' too, and who logs in is a visitor of theirs: a
+    // login is then for the apps alone, and whatever runs code takes the token itself, which no page is given.
+    bool HttpApi::cookieCounts(const httplib::Request& req) const
+    {
+        return !m_options.apps || req.path == m_options.base || req.path.starts_with(m_options.base + "apps/");
+    }
+
+    bool HttpApi::isPublicApp(const httplib::Request& req) const
+    {
+        const std::string apps = m_options.base + "apps/";
+        if (!m_options.apps || !req.path.starts_with(apps)) return false;
+        const std::string name = req.path.substr(apps.size(), req.path.find('/', apps.size()) - apps.size());
+        return m_options.apps->isPublic(name).value_or(false);
     }
 
     std::string HttpApi::cookieName() const
@@ -282,6 +237,45 @@ namespace themisto
         if (value.empty()) text += "; Max-Age=0";
         if (req.get_header_value("X-Forwarded-Proto").starts_with("https")) text += "; Secure";
         return text;
+    }
+
+    void HttpApi::mountApps()
+    {
+        AppProxy::Settings settings;
+        settings.base = m_options.base;
+        settings.isOurToken = [this](const std::string& token) {
+            return std::any_of(m_options.authenticators.begin(), m_options.authenticators.end(), [&](const auto& one) { return one->fromToken(token).has_value(); });
+        };
+        settings.sendError = [](httplib::Response& res, int status, const std::string& message) { sendPage(res, status, "<p>" + message + "</p>"); };
+        m_appProxy = std::make_unique<AppProxy>(*m_options.apps, m_activity, std::move(settings));
+        m_appProxy->mount(m_server, m_route);
+
+        // For whoever runs the server. Not under apps/, where the apps have every name.
+        const auto text = [](const json& value) { return value.dump(-1, ' ', false, json::error_handler_t::replace); };
+        m_server.Get(m_route + "hosting/apps", [this, text](const httplib::Request&, httplib::Response& res) {
+            sendAnswer(res, [&] { return text({ { "apps", m_options.apps->list() } }); });
+        });
+        m_server.Get(m_route + "hosting/apps/([^/]+)", [this, text](const httplib::Request& req, httplib::Response& res) {
+            sendAnswer(res, [&] { return text(m_options.apps->about(req.matches[1])); });
+        });
+        m_server.Put(m_route + "hosting/apps/([^/]+)", [this, text](const httplib::Request& req, httplib::Response& res) {
+            sendAnswer(res, [&] {
+                m_options.apps->put(req.matches[1], json::parse(req.body, nullptr, false));
+                return text(m_options.apps->about(req.matches[1]));
+            });
+        });
+        m_server.Delete(m_route + "hosting/apps/([^/]+)", [this, text](const httplib::Request& req, httplib::Response& res) {
+            sendAnswer(res, [&] {
+                if (!m_options.apps->remove(req.matches[1])) throw CallError(404, "there is no app " + req.matches[1].str());
+                return text({ { "name", req.matches[1].str() }, { "status", "removed" } });
+            });
+        });
+        m_server.Post(m_route + "hosting/apps/([^/]+)/restart", [this, text](const httplib::Request& req, httplib::Response& res) {
+            sendAnswer(res, [&] {
+                if (!m_options.apps->restart(req.matches[1])) throw CallError(404, "there is no app " + req.matches[1].str());
+                return text(m_options.apps->about(req.matches[1]));
+            });
+        });
     }
 
     void HttpApi::mountLogin()
@@ -404,6 +398,12 @@ namespace themisto
             {
                 return sendJson(res, 200, { { "name", "themisto" }, { "api", kApiVersion }, { "sessions", m_registry.sessions().size() } });
             }
+            if (m_options.apps)
+            {
+                std::string links;
+                for (const std::string& name : m_options.apps->names()) links += "<li><a href=\"apps/" + name + "/\">" + escapeHtml(name) + "</a></li>";
+                return sendPage(res, 200, links.empty() ? "<p>There are no apps yet.</p>" : "<ul>" + links + "</ul>");
+            }
             sendPage(res, 200, "<p>The kernel supervisor is running, with " + std::to_string(m_registry.sessions().size()) +
                                " kernel(s). It has no pages of its own: connect to it from an application" +
                                (m_options.jupyterRoot ? ", or from any that takes a Jupyter Server's address" : "") + ".</p>");
@@ -440,12 +440,13 @@ namespace themisto
                 return;
             }
 
-            SessionOptions options = parseSessionOptions(body);
+            SessionOptions options = sessionOptionsFrom(body);
+            options.owner = nameOf(req);
             std::string error;
             std::string id = m_registry.createSession(options, error, req.is_connection_closed);
             if (id.empty())
             {
-                sendJson(res, 500, { { "error", error } });
+                sendJson(res, SessionRegistry::isLimit(error) ? 429 : 500, { { "error", error } });
                 return;
             }
             auto session = m_registry.getSession(id);
@@ -506,7 +507,7 @@ namespace themisto
                     sendJson(res, 400, { { "error", "invalid JSON body" } });
                     return;
                 }
-                if (!body.empty()) newOptions = parseSessionOptions(body);
+                if (!body.empty()) newOptions = sessionOptionsFrom(body);
             }
 
             std::string error;
@@ -557,6 +558,138 @@ namespace themisto
         // A Shiny app from a directory: answered once it takes connections. The session is busy with it from then on.
         m_server.Post(m_route + R"(sessions/([^/]+)/shiny)", [this](const httplib::Request& req, httplib::Response& res) {
             sendAnswer(res, [&] { return prepare(m_registry, askOf(req, "shiny", json::parse(req.body)))(); });
+        });
+    }
+
+    // Code run with nothing but HTTP (jobs.hpp): POST .../execute answers with what came of it, POST .../jobs at once.
+    void HttpApi::mountJobs()
+    {
+        const auto jobsOf = [this](const httplib::Request& req) {
+            auto session = m_registry.getSession(req.matches[1]);
+            if (!session || !session->jobs) throw CallError(404, "session not found");
+            return session->jobs;
+        };
+        const auto text = [](const json& value) { return value.dump(-1, ' ', false, json::error_handler_t::replace); };
+        // {"code", "id"?, "stream"?, and the options of an "execute" frame}
+        const auto bodyOf = [](const httplib::Request& req) {
+            json body = json::parse(req.body, nullptr, false);
+            if (!body.is_object()) throw CallError(400, "invalid JSON body");
+            if (!body.contains("code") || !body["code"].is_string()) throw CallError(400, "code is missing");
+            return body;
+        };
+
+        m_server.Post(m_route + "sessions/([^/]+)/execute", [this, jobsOf, bodyOf, text](const httplib::Request& req, httplib::Response& res) {
+            sendAnswer(res, [&] {
+                const json body = bodyOf(req);
+                const bool stream = body.value("stream", false);
+                const auto jobs = jobsOf(req);
+                const auto job = jobs->submit(body.value("id", ""), body["code"].get<std::string>(), body);
+                const auto gone = [this, closed = req.is_connection_closed] { return m_registry.stopping() || closed(); };
+                if (!stream)
+                {
+                    // Whoever left can still ask for the job; it is not kept for one who has the answer.
+                    if (!job->wait(gone)) throw CallError(503, "The request was cancelled", kCancelled);
+                    std::string answer = text(job->toJson(true));
+                    jobs->forget(job->id());
+                    return answer;
+                }
+                job->follow();
+                res.set_header("Cache-Control", "no-store");
+                res.set_header("X-Accel-Buffering", "no");
+                res.set_chunked_content_provider("application/x-ndjson", [job, jobs, gone, text](std::size_t, httplib::DataSink& sink) {
+                    auto spoke = std::chrono::steady_clock::now();
+                    const auto write = [&](const std::string& line) {
+                        spoke = std::chrono::steady_clock::now();
+                        return sink.write(line.data(), line.size());
+                    };
+                    if (!write(text({ { "type", "started" }, { "id", job->id() } }) + "\n")) return false;
+                    for (;;)
+                    {
+                        const bool ended = job->ended(); // (looked at first: then nothing comes after what there is)
+                        if (auto output = job->next())
+                        {
+                            if (!write(text({ { "type", "output" }, { "output", std::move(*output) } }) + "\n")) return false;
+                            continue;
+                        }
+                        if (ended) break;
+                        if (gone()) return false;
+                        if (std::chrono::steady_clock::now() - spoke > std::chrono::seconds(15) && !write("\n")) return false;
+                    }
+                    json result = job->toJson(false);
+                    result["type"] = "result";
+                    if (write(text(result) + "\n")) jobs->forget(job->id());
+                    sink.done();
+                    return true;
+                });
+                return std::string();
+            });
+        });
+
+        m_server.Post(m_route + "sessions/([^/]+)/jobs", [jobsOf, bodyOf, text](const httplib::Request& req, httplib::Response& res) {
+            sendAnswer(res, [&] {
+                const json body = bodyOf(req);
+                const auto job = jobsOf(req)->submit(body.value("id", ""), body["code"].get<std::string>(), body);
+                res.status = 202;
+                return text(job->toJson(false));
+            });
+        });
+        m_server.Get(m_route + "sessions/([^/]+)/jobs", [jobsOf, text](const httplib::Request& req, httplib::Response& res) {
+            sendAnswer(res, [&] { return text({ { "jobs", jobsOf(req)->list() } }); });
+        });
+        // `wait` (ms): answered once the job has ended, or that long after
+        m_server.Get(m_route + "sessions/([^/]+)/jobs/([^/]+)", [this, jobsOf, text](const httplib::Request& req, httplib::Response& res) {
+            sendAnswer(res, [&] {
+                const auto job = jobsOf(req)->find(req.matches[2]);
+                if (!job) throw CallError(404, "job not found");
+                if (req.has_param("wait"))
+                {
+                    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::stoll(req.get_param_value("wait")));
+                    job->wait([&] { return std::chrono::steady_clock::now() >= until || m_registry.stopping() || req.is_connection_closed(); });
+                }
+                return text(job->toJson(true));
+            });
+        });
+        // One that is over is forgotten; another is cancelled, and stays to be asked about.
+        m_server.Delete(m_route + "sessions/([^/]+)/jobs/([^/]+)", [jobsOf, text](const httplib::Request& req, httplib::Response& res) {
+            sendAnswer(res, [&] {
+                const auto jobs = jobsOf(req);
+                const auto job = jobs->find(req.matches[2]);
+                if (!job) throw CallError(404, "job not found");
+                const bool cancelled = jobs->cancel(job->id());
+                if (!cancelled && job->ended()) jobs->forget(job->id());
+                return text({ { "id", job->id() }, { "cancelled", cancelled } });
+            });
+        });
+    }
+
+    // The histories on disk (--history-dir), those of sessions long gone among them.
+    void HttpApi::mountHistory()
+    {
+        const auto store = [this] {
+            if (!m_registry.historyStore()) throw CallError(404, "histories are not kept (see --history-dir)");
+            return m_registry.historyStore();
+        };
+        m_server.Get(m_route + "history", [this, store](const httplib::Request&, httplib::Response& res) {
+            sendAnswer(res, [&] {
+                json sessions = store()->list();
+                for (json& session : sessions) session["running"] = m_registry.getSession(session["sessionId"].get<std::string>()) != nullptr;
+                return json{ { "sessions", sessions } }.dump(-1, ' ', false, json::error_handler_t::replace);
+            });
+        });
+        m_server.Get(m_route + "history/([^/]+)", [store](const httplib::Request& req, httplib::Response& res) {
+            sendAnswer(res, [&] {
+                auto history = store()->read(req.matches[1]);
+                if (!history) throw CallError(404, "there is no history of that session");
+                return *history;
+            });
+        });
+        m_server.Delete(m_route + "history/([^/]+)", [this, store](const httplib::Request& req, httplib::Response& res) {
+            sendAnswer(res, [&] {
+                const auto histories = store();
+                if (m_registry.getSession(req.matches[1])) throw CallError(409, "the session is still running");
+                if (!histories->remove(req.matches[1])) throw CallError(404, "there is no history of that session");
+                return json{ { "sessionId", req.matches[1].str() }, { "status", "removed" } }.dump();
+            });
         });
     }
 

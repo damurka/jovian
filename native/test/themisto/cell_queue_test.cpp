@@ -145,6 +145,47 @@ TEST_F(CellQueueTest, AFailureSaysWhatTheErrorSaid)
     EXPECT_TRUE(untilSent(2)) << "what is behind it goes on";
 }
 
+TEST_F(CellQueueTest, CancellingTakesOutWhatWaitsAndInterruptsWhatRuns)
+{
+    add("a");
+    add("b");
+    add("c");
+    EXPECT_FALSE(queue->cancel("none"));
+    EXPECT_TRUE(queue->cancel("b"));
+    ASSERT_TRUE(untilTold(1));
+    EXPECT_EQ(frame(0)["id"], "b");
+    EXPECT_EQ(frame(0)["status"], "cancelled");
+
+    // the kernel hasn't begun on it: an interrupt now would hit something else
+    EXPECT_TRUE(queue->cancel("a"));
+    std::this_thread::sleep_for(50ms);
+    EXPECT_EQ(count(interrupts), 0u);
+    busy("a");
+    ASSERT_TRUE(until([&] { return interrupts.size() == 1; }));
+    reply("a", { { "status", "error" }, { "evalue", "interrupted" } });
+    idle("a");
+    ASSERT_TRUE(untilTold(2));
+    EXPECT_EQ(frame(1)["status"], "cancelled");
+    EXPECT_TRUE(untilSent(2));
+    EXPECT_EQ(sent.back(), "c");
+    // it has answered: too late
+    reply("c");
+    EXPECT_FALSE(queue->cancel("c"));
+    idle("c");
+}
+
+TEST_F(CellQueueTest, NoCellGetsLongerThanTheLongest)
+{
+    start(100, { 60ms, 80ms, 100ms });
+    add("a", { { "timeout", 60'000 }, { "interruptOnTimeout", false } });
+    busy("a");
+    ASSERT_TRUE(until([&] { return interrupts.size() == 1; }));
+    reply("a", { { "status", "error" } });
+    idle("a");
+    ASSERT_TRUE(untilTold(1));
+    EXPECT_EQ(frame(0)["status"], "timeout");
+}
+
 TEST_F(CellQueueTest, StopOnErrorTakesWhatWaitsAlongUnrun)
 {
     add("a", { { "stopOnError", true } });

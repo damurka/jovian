@@ -505,12 +505,28 @@ def _carpo_table(g, expr):
                               "rowLabels": labels, "rows": rows})
 
 
+def _carpo_still(g, expr):
+    # Whether nothing runs by itself between requests, which could change a variable: no thread, and nothing on the
+    # session's loop, neither a task nor a callback (see __carpo_idle)
+    import asyncio, threading
+    loop = _carpo_loop
+    waiting = False
+    if loop is not None:
+        handles = list(getattr(loop, "_ready", None) or ()) + list(getattr(loop, "_scheduled", None) or ())
+        # (Windows' loop leaves a callback of its own each time it stops)
+        own = lambda handle: getattr(getattr(handle, "_callback", None), "__self__", None) is loop
+        waiting = bool(asyncio.all_tasks(loop)) or any(not own(handle) for handle in handles if not handle.cancelled())
+    return "FALSE" if waiting or threading.active_count() > 1 else "TRUE"
+
+
 def __carpo_answer(key, expr, g):
     # The user expressions Carpo answers itself: (status, text, evalue), or None for an ordinary expression
     if key == ".jovian_variables":
         answer = _carpo_variables
     elif key == ".jovian_table":
         answer = _carpo_table
+    elif key == ".jovian_still":
+        answer = _carpo_still
     else:
         return None
     try:

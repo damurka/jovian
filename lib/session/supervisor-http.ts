@@ -52,6 +52,13 @@ function problemOf(status: number, body: any): string {
         : `The supervisor answered with HTTP ${status}`;
 }
 
+/** The JSON answer of a request; rejects with the supervisor's reason when it refuses. */
+export async function supervisorAnswer<T>(address: SupervisorAddress, method: string, path: string, body?: unknown): Promise<T> {
+    const answer = await supervisorRequest(address, method, path, body);
+    if (answer.status < 200 || answer.status > 299) throw new Error(problemOf(answer.status, answer.body));
+    return answer.body as T;
+}
+
 /** What is told of an install while it runs. */
 export interface InstallListener<Progress> {
     onOutput?: ((line: string) => void) | undefined;

@@ -41,13 +41,13 @@ namespace themisto
             std::string kernelId;
         };
 
-        std::string startKernel(const std::string& name, const std::string& path);
+        std::string startKernel(const std::string& name, const std::string& path, const std::string& owner);
         // Throws ApiError 404 when there is no such kernel.
         adrastea::json kernelModel(const std::string& id);
         adrastea::json documentModel(const Document& document);
         adrastea::json listDocuments();
-        adrastea::json createDocument(const adrastea::json& body);
-        adrastea::json updateDocument(const std::string& id, const adrastea::json& body);
+        adrastea::json createDocument(const adrastea::json& body, const std::string& owner);
+        adrastea::json updateDocument(const std::string& id, const adrastea::json& body, const std::string& owner);
         void removeDocument(const std::string& id);
         Document documentById(const std::string& id);
 

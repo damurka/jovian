@@ -61,6 +61,7 @@ namespace themisto
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_running.erase(msgId);
+        m_unlimited.erase(msgId);
         if (state) m_state = std::move(*state);
     }
 
@@ -74,6 +75,18 @@ namespace themisto
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         return m_running.contains(msgId);
+    }
+
+    void RunningCells::setUnlimited(const std::string& msgId)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_unlimited.insert(msgId);
+    }
+
+    bool RunningCells::isUnlimited(const std::string& msgId) const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_unlimited.contains(msgId);
     }
 
     RSessionState RunningCells::state() const

@@ -83,6 +83,12 @@ namespace themisto
         return count(m_starting, library);
     }
 
+    bool LibraryUse::held(const std::string& library) const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_held.contains(library);
+    }
+
     int LibraryUse::starting(const std::string& library) const
     {
         std::lock_guard<std::mutex> lock(m_mutex);

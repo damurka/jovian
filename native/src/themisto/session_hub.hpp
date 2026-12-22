@@ -98,6 +98,8 @@ namespace themisto
     {
         std::function<void(const RelayedMessage&)> onMessage;
         std::function<void(SessionEvent, const std::string& detail)> onEvent;
+        // How the execution it listens to ended (tell()): given, no client is told.
+        std::function<void(const adrastea::json&)> onTold = {};
     };
 
     // The clients of one session, any number of them. It outlives the kernel
@@ -151,6 +153,15 @@ namespace themisto
         std::string executionState() const;
         std::chrono::system_clock::time_point lastActivity() const;
 
+        // The request the kernel has been busy with the longest (an interrupt is one too, beside what it interrupts),
+        // by its id, and since when.
+        struct Work
+        {
+            std::string id;
+            std::chrono::steady_clock::time_point since;
+        };
+        std::optional<Work> work() const;
+
     private:
         // Kept for the next client: a message, or something it is told.
         struct Kept
@@ -184,6 +195,7 @@ namespace themisto
         std::string m_exitReason;
 
         std::string m_executionState = "starting";
+        std::map<std::string, std::chrono::steady_clock::time_point> m_work;
         std::chrono::system_clock::time_point m_lastActivity = std::chrono::system_clock::now();
     };
 }

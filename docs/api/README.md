@@ -4,7 +4,7 @@ The `@damurka/jovian` package (ES modules) exports:
 
 ```typescript
 import {
-    SessionManager, Session, Comm,          // classes
+    SessionManager, Session, Job, Comm,     // classes
     RSession, StataSession,                 // session.r and session.stata: what only that kernel can do
     RSession, StataSession,                 // session.r and session.stata: what only that kernel can do
     type EngineOptions, type ExecutionOptions, type ExecutionResult, type JupyterMessage,
@@ -36,6 +36,12 @@ const verbose = new SessionManager({ logLevel: 'debug' });     // everything, pl
 | `kernelOutput: boolean` (or env `JOVIAN_KERNEL_OUTPUT=1`) | Print the kernels' own `[elara]` / `[carpo]` start-up output to stderr as it happens. Default off (on for `debug`/`trace`). |
 | `persistent: boolean \| { stateFile?, idleShutdownMinutes? }` | Keep the supervisor, and so every session, running when this process exits, so the next `SessionManager` with the same `stateFile` reconnects (see `listSessions()` / `attachSession()` below); two processes starting at once share one supervisor (the first to take the `.lock` beside the state file starts it, the other waits for it). The supervisor is recorded in `stateFile` (default `~/.jovian/supervisor.json`, with its access token, readable by this user only) and writes the kernels' start-up output to the `.log` beside it. It stops itself, and its sessions, after `idleShutdownMinutes` (default 60) with no client connected. Default off: sessions end with this process. |
 | `busyHelper: boolean` | Answer `complete()` / `inspect()` for a busy R session from a helper R process (default `true`); see [Kernels](../kernels.md#completion-inspection-is_complete). It costs one more R process per R installation in use, started when an R cell has run for a second and stopped after ten idle minutes or with the supervisor. |
+| `limits: { memoryMb?, runningSeconds? }` | What each session's kernel may use, and how long one execution may take. `EngineOptions.limits` can ask for less. See [Limits](../guides/server.md#limits). |
+| `warmKernels: number` | Keep up to this many kernels started for sessions to come ([Kernels kept warm](../guides/sessions-lifecycle.md#kernels-kept-warm)). Default 0. |
+| `history: { folder, days? }` | Also keep what sessions run on disk ([History](../guides/history.md#on-disk)). |
+| `apps: string` | Serve the Shiny apps of this folder, or of this JSON file ([Hosting](../guides/hosting.md)). |
+
+The last four are the supervisor's: with `persistent`, one that already runs keeps those it was started with.
 
 | Member | Description |
 |---|---|
@@ -45,6 +51,8 @@ const verbose = new SessionManager({ logLevel: 'debug' });     // everything, pl
 | `listSessions(): Promise<SupervisorSessionInfo[]>` | Every session in the supervisor (starting it if needed): status, pid, memory, heartbeat and the `options` it was created with. With `persistent`, this includes sessions an earlier process created. |
 | `attachSession(sessionId): Promise<Session>` | A `Session` for one that already exists in the supervisor, reconnected to its running kernel -- after a window reload, a restart of the host app. Output printed while no client was connected is not replayed. |
 | `detach(): Promise<void>` | With `persistent`: closes this process's connections without stopping your sessions, so a later `SessionManager` can `attachSession()` again. Without `persistent`, the same as `stopAll()`. |
+| `savedHistories()`, `savedHistory(sessionId)` | The sessions whose history is on disk, and what one of them ran, also when it is long gone. |
+| `request(method, path, body?)` | Anything else of the supervisor's [HTTP API](../protocol.md#2-themistos-http-api), as JSON: `manager.request('GET', '/hosting/apps')`. Rejects with the supervisor's reason. |
 
 The kernel binaries are looked up in this order: `$JOVIAN_NATIVE_DIR`; the installed `@damurka/jovian-<os>-<cpu>` package (its `bin/` directory); `dist/native/Release` in a source checkout. If none has `themisto[.exe]`, `createSession()` rejects with an error naming what was expected (`jovian: the kernel binaries were not found. Expected the '@damurka/jovian-…' package …`, or, on a platform without a prebuilt package, the list of supported ones).
 

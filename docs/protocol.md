@@ -77,7 +77,7 @@ The API runs code and loads shared libraries from paths it is given, and 127.0.0
 - **Nothing from a web browser is accepted** (unless `--allow-origin` names the page), token or not: a request with an `Origin` header, which browsers always send and Node never does, gets **403** (WebSocket: close code **4403**). This stops a web page the user visits from reaching the API.
 - The token is random per start, or the parent's choice through `JOVIAN_SUPERVISOR_TOKEN` in Themisto's environment (not its command line, which other users can read). `--no-auth` turns the check off; it exists for tests only.
 
-Command-line options: `--kernel-exe`, `--python-kernel-exe`, `--stata-kernel-exe`, `--registration-ip`, `--idle-shutdown-minutes N` (exit, stopping every session, after N minutes with no WebSocket client connected, no request and no kernel at work), `--no-busy-helper` (see `busyHelper` below), `--replay-buffer-mb`, `--max-client-buffer-mb`, `--no-auth`, and those of [the server guide](guides/server.md). None of Jovian's kernels has to be there: a missing one only fails the sessions that ask for it.
+Command-line options: `--kernel-exe`, `--python-kernel-exe`, `--stata-kernel-exe`, `--registration-ip`, `--idle-shutdown-minutes N` (exit, stopping every session, after N minutes with no WebSocket client connected, no request and no kernel at work), `--no-busy-helper` (see `busyHelper` below), `--replay-buffer-mb`, `--max-client-buffer-mb`, `--max-memory-mb`, `--max-running-seconds`, `--max-sessions`, `--history-dir`, `--history-days`, `--warm-kernels`, `--no-auth`, and those of [the server guide](guides/server.md). None of Jovian's kernels has to be there: a missing one only fails the sessions that ask for it.
 
 ### `POST /sessions` — create
 
@@ -94,6 +94,7 @@ Request body (every field optional; unset means "empty"):
 | `kernelName` | string | A kernel by name, in place of all the fields above: an installed Jupyter kernel's folder name (`python3`, `ir`), or `jovian-r`, `jovian-python`, `jovian-stata`. See `GET /kernelspecs`. |
 | `workingDirectory` | string | Directory the kernel process starts in. Must exist. |
 | `queueSize` | number | How many cells may wait to run (default 100); one more is refused. |
+| `limits` | object | `{"memoryMb", "runningSeconds"}`: what the session may use, at most the supervisor's own [limits](guides/server.md#limits). |
 | `busyHelper` | boolean | Default `true`: while this R session runs a cell, a second R process answers `complete_request` and `inspect_request` ([Kernels](kernels.md#completion-inspection-is_complete)). |
 
 A session waits to start while an install replaces packages in its library or environment (see [`POST /installs/:what`](#post-installswhat)).
@@ -104,6 +105,7 @@ Responses:
 
 - **200** — the session object: `{"sessionId", "status", "kernelType", "workingDirectory", "pid", "memoryBytes", "heartbeat", "executionState", "connections", "options"}` (`options`: every create field it was started with, so a client reconnecting later can rebuild it). `status` is `starting` \| `ready` \| `stopped` \| `crashed`; `executionState` is what the kernel last said (`starting` \| `idle` \| `busy` \| …) and `connections` how many clients are attached; `memoryBytes` is `null` when unavailable; `heartbeat` is `{"hasPong", "rttMs", "sinceLastPongMs", "misses"}` (see below) or `null` when the session has no client.
 - **400** — `{"error":"invalid JSON body"}`.
+- **429** — the user has as many sessions as `--max-sessions` allows.
 - **500** — `{"error": …}`: no kernel executable for that `kernelType`; `workingDirectory does not exist or is not a directory: <path>`; the kernel failed to register (R not found, …).
 
 ### `GET /sessions` and `GET /sessions/:id`
@@ -141,6 +143,28 @@ What a session can be asked. The kernel is asked in turn, behind the cells that 
 - **`/shiny`** — R: starts the app in `appDir` (body: `appDir`, `host`?, `port`?, `env`?, `launchBrowser`?, `readyTimeout`?, default 10 000 ms) and answers `{"host", "port", "url"}` once it takes connections. Without `port` a free one is found, and another tried when it was taken in between. The app has the session to itself until it is interrupted.
 
 The answers are those of `listVariables()`, `readTable()`, `session.stata` and `session.r` ([Session](api/session.md)). Errors are `{"error", "name"}`: **400** something is missing or wrong in the request, **404** no such session, **409** the kernel has ended or is not one that can say, **422** the kernel's own error, or the app's, **503** the supervisor is stopping, **504** it took too long.
+
+`/variables` is remembered until something runs, unless code of the session's may still change them by itself (a thread, a timer).
+
+### `POST /sessions/:id/execute` and `/jobs`
+
+Code run with HTTP alone, in the same queue as everything else. The body is `code` with the options of an `execute` frame (`timeout`, `stopOnError`, `userExpressions`, …) and, if you like, an `id` of your own (**409** when it is taken).
+
+- **`POST …/execute`** answers when the code has ended, with the job (below). With `"stream": true` the answer is one JSON object a line, as it happens: `{"type":"started","id"}`, `{"type":"output","output"}` for each output, and last `{"type":"result", …}`, the job without its output. Empty lines keep the connection alive. A client that leaves leaves the code running, as a job.
+- **`POST …/jobs`** answers at once, **202**, with the job.
+- **`GET …/jobs`** — `{"jobs": […]}`, the oldest first, without code and output.
+- **`GET …/jobs/:job`** — the job, with its output so far. `?wait=<ms>`: answered when it has ended, or after that long.
+- **`DELETE …/jobs/:job`** — `{"id", "cancelled"}`. One that waits never runs; one that runs is interrupted (`cancelled: true`); one that has ended is forgotten (`false`).
+
+A job is `{"id", "status", "created", "started"?, "ended"?, "code", "output", "executionCount"?, "error"?, "userExpressions"?, "truncated"?}`. `status` is `queued` \| `running` \| `ok` \| `error` \| `aborted` \| `cancelled` \| `timeout` \| `failed` (the kernel ended or was restarted). `output` has what a notebook file would (nbformat 4: `stream`, `execute_result`, `display_data`, `error`; `clear_output` and `update_display_data` are applied), up to 16 MB of it. The session keeps its 200 newest jobs that have ended, up to 64 MB of output. Nobody can answer `readline()` in a job: it fails, or gets an empty answer, as the kernel does without `allowStdin`.
+
+### `GET /history`, `GET /history/:id`, `DELETE /history/:id`
+
+With `--history-dir`: the sessions whose history is on disk, `{"sessions":[{"sessionId", "running", "created", "lastUsed", "kernelType", "kernelName", "workingDirectory"}, …]}`, the last used first; what one of them ran, as `GET /sessions/:id/history` has it; and removing it (**409** while the session runs). **404** without the option.
+
+### `GET|PUT|DELETE /hosting/apps/:name`, `POST /hosting/apps/:name/restart`
+
+With `--apps`: the [Shiny apps](guides/hosting.md#looking-after-them) that are served. Visitors use `/apps/<name>/`.
 
 ### `POST /installs/:what`
 

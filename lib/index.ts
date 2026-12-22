@@ -1,5 +1,6 @@
 export { Session, SessionManager, ANSWERED_BY, KERNEL_BUSY } from './session/session-manager.js';
 export { Comm } from './session/comm.js';
+export { Job } from './session/job.js';
 export { RSession } from './session/r-session.js';
 export { StataSession } from './session/stata-session.js';
 export type { ShinyAppHandle as SessionShinyAppHandle } from './session/session-manager.js';

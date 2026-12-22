@@ -159,6 +159,16 @@ set(THEMISTO_SOURCES
     ${JOVIAN_SOURCE_DIR}/themisto/kernel_calls.hpp
     ${JOVIAN_SOURCE_DIR}/themisto/cell_queue.cpp
     ${JOVIAN_SOURCE_DIR}/themisto/cell_queue.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/warm_kernels.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/warm_kernels.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/app_host.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/app_host.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/app_proxy.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/app_proxy.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/history_store.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/history_store.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/jobs.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/jobs.hpp
     ${JOVIAN_SOURCE_DIR}/themisto/session_asks.cpp
     ${JOVIAN_SOURCE_DIR}/themisto/session_asks.hpp
     ${JOVIAN_SOURCE_DIR}/themisto/busy_helpers.cpp

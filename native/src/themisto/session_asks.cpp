@@ -156,6 +156,7 @@ namespace themisto
                 KernelWait wait;
                 wait.timeout = 0ms;
                 wait.id = id;
+                wait.unlimited = true;
                 wait.onText = [&](const std::string& text) {
                     std::lock_guard<std::mutex> lock(app->mutex);
                     app->said += text;

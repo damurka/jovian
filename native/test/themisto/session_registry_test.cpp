@@ -31,6 +31,7 @@
 #include <gtest/gtest.h>
 
 #include "adrastea/json.hpp"
+#include "themisto/installs.hpp"
 #include "themisto/session_registry.hpp"
 
 #ifdef _WIN32
@@ -606,6 +607,44 @@ TEST_F(SessionRegistryTest, CreateSessionRegistersAndTracksARealKernel)
     EXPECT_TRUE(found) << "created session did not show up in listSessions()";
 
     m_registry->stopSession(id);
+}
+
+TEST_F(SessionRegistryTest, AWarmKernelIsNobodysAndInNoInstallsWay)
+{
+    const std::filesystem::path library = std::filesystem::temp_directory_path() / "jovian-warm-test-library";
+    std::filesystem::create_directories(library);
+    SessionOptions options;
+    options.rHome = m_rHome;
+    options.rLibs = library.string();
+    const std::string key = libraryOf(options);
+    m_registry->keepWarm(1);
+
+    // wants one on this library from now on; its own session goes
+    std::string error;
+    const std::string first = m_registry->createSession(options, error);
+    ASSERT_FALSE(first.empty()) << error;
+    ASSERT_TRUE(m_registry->stopSession(first));
+
+    const auto users = [&] { return rSessions(*m_registry).usingIt(key, { "stats" }); };
+    for (const int wait : { 1100, 1300, 1500, 3000 }) // as it starts, and when it is there
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(wait));
+        const auto held = m_registry->libraryUse().hold(key);
+        EXPECT_TRUE(users().empty()) << "after " << wait << " ms";
+        EXPECT_EQ(m_registry->libraryUse().starting(key), 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        EXPECT_EQ(m_registry->libraryUse().starting(key), 0) << "none starts while it is held";
+    }
+    // and once it is not, there is one again
+    std::this_thread::sleep_for(std::chrono::seconds(4));
+    const auto from = std::chrono::steady_clock::now();
+    const std::string second = m_registry->createSession(options, error);
+    ASSERT_FALSE(second.empty()) << error;
+    EXPECT_LT(std::chrono::steady_clock::now() - from, std::chrono::milliseconds(200));
+    EXPECT_EQ(m_registry->sessions().size(), 1u);
+    EXPECT_EQ(users().size(), 1u) << "a user's now, it counts";
+    // (the registry is never destroyed here, and would keep one for the rest of the tests, which count kernels)
+    m_registry->stopAll();
 }
 
 TEST_F(SessionRegistryTest, ExecuteRoundTripsThroughTheRealKernel)
