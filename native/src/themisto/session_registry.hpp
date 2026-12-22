@@ -19,15 +19,30 @@
 #include "adrastea/transport/client/client_zmq.hpp"
 
 #include "kernel_process.hpp"
+#include "busy_helpers.hpp"
 #include "kernelspecs.hpp"
+#include "library_use.hpp"
 #include "session_hub.hpp"
 
 namespace themisto
 {
     using json = adrastea::json;
 
+    // Whose a session is. Themisto's own are not listed.
+    enum class SessionRole
+    {
+        User,
+        Helper,  // answers while users' R sessions are busy (busy_helpers.hpp)
+        Packages // installs R packages (r_packages.hpp)
+    };
+
     struct SessionOptions
     {
+        SessionRole role = SessionRole::User;
+
+        // An R session: whether a helper R process answers completion and inspection while it is busy.
+        bool busyHelper = true;
+
         // "r" (default, for every existing caller that predates this field),
         // "python" or "stata" -- selects which kernel executable createSessionWithId()
         // spawns (SessionRegistry::m_kernelExePaths) and which of the two
@@ -87,6 +102,10 @@ namespace themisto
 
     std::string toString(SessionStatus status);
 
+    // The libraryKey() of what a session loads its packages from: an R session's first library (which it installs
+    // into), a Python session's virtual environment; "" for any other.
+    std::string libraryOf(const SessionOptions& options);
+
     class Session;
 
     // The one, shared "what does a session look like over HTTP" JSON
@@ -115,6 +134,9 @@ namespace themisto
         // Handed on to the new Session when the kernel is restarted, so its
         // clients stay connected.
         std::shared_ptr<SessionHub> hub = std::make_shared<SessionHub>();
+
+        // The cells it is running.
+        std::shared_ptr<RunningCells> cells = std::make_shared<RunningCells>();
 
         std::atomic<bool> polling{ false };
         std::thread pollThread;
@@ -168,12 +190,24 @@ namespace themisto
         // before any createSession(). Returns the bound registration port.
         std::string startRegistrationListener();
 
-        // Blocks until the spawned kernel registers (or times out).
-        std::string createSession(SessionOptions options, std::string& error);
+        // Blocks until the spawned kernel registers (or times out); before that, for as long as an install replaces
+        // packages in its library or environment.
+        // `cancelled`: whether nobody waits for it any more, asked during that wait.
+        std::string createSession(SessionOptions options, std::string& error, const std::function<bool()>& cancelled = {});
 
         std::shared_ptr<Session> getSession(const std::string& id);
+        // The users' sessions.
         json listSessions();
         std::vector<std::shared_ptr<Session>> sessions();
+
+        // On the way out: ends every wait, then every session, Themisto's own too.
+        void stopAll();
+        bool stopping() const { return m_stopping; }
+
+        LibraryUse& libraryUse() { return m_libraryUse; }
+        // Whether busy R sessions are answered for at all (they are, unless this says not).
+        void useBusyHelpers(bool use) { m_useBusyHelpers = use; }
+        BusyHelpers& busyHelpers() { return *m_busyHelpers; }
 
         // The kernels that can be started by name (SessionOptions::kernelName).
         KernelSpecs& kernelSpecs() { return m_kernelSpecs; }
@@ -225,7 +259,10 @@ namespace themisto
         // allowed on that channel, or a session with no live client.
         bool sendRequest(const std::string& sessionId, const std::string& channel, const std::string& msgType,
                          const std::string& msgId, const json& content, std::string& error,
-                         SessionHub::SubscriberId client = 0);
+                         SessionHub::SubscriberId client = 0, bool waitForCell = true);
+
+        // A complete_request or inspect_request to the kernel itself, busy or not. False when it can't be sent.
+        bool passOn(const std::string& sessionId, json header, json content, SessionHub::SubscriberId client);
 
         bool sendInterrupt(const std::string& sessionId, const std::string& msgId);
 
@@ -257,6 +294,11 @@ namespace themisto
         // Fills in the R, Python, Stata or Ark a session needs and did not name. What isn't found stays empty: the
         // kernel says what it could not find.
         void findMissingRuntimes(SessionOptions& options);
+        // An execute_request on its way to the kernel: notes that it runs, and has an R kernel say at its end what it
+        // has attached and defined (one more user expression, taken out of the reply again).
+        void noteExecution(Session& session, const std::string& msgId, json& content, SessionHub::SubscriberId client);
+        // Answers a complete_request or inspect_request that the busy kernel can't. False when it is the kernel's to answer.
+        bool answerForBusy(Session& session, const json& header, const json& content, SessionHub::SubscriberId client, bool waitForCell);
         // Interrupts the process of a kernel that takes a signal, and answers `requestHeader` for it.
         void interruptBySignal(Session& session, const json& requestHeader);
 
@@ -291,6 +333,9 @@ namespace themisto
         // while the session is (transitively) kept alive by m_sessions.
         void pollLoop(Session* session);
 
+        std::atomic<bool> m_stopping{ false };
+        std::atomic<bool> m_useBusyHelpers{ true };
+        LibraryUse m_libraryUse;
         std::map<std::string, std::string> m_kernelExePaths;
         KernelSpecs m_kernelSpecs;
         const std::size_t m_replayBytes;
@@ -313,6 +358,8 @@ namespace themisto
         // thread might still be about to use it is the right call here.
         std::mutex m_sessionLocksMutex;
         std::map<std::string, std::shared_ptr<std::recursive_mutex>> m_sessionOperationLocks;
+
+        std::unique_ptr<BusyHelpers> m_busyHelpers;
     };
 }
 

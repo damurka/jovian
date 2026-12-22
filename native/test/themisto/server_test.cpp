@@ -143,6 +143,47 @@ TEST(SessionHubTest, TheReplayBufferIsBoundedAndSaysWhatItLost)
     EXPECT_EQ(second.got.back(), "status"); // the newest are kept
 }
 
+TEST(SessionHubTest, ThemistosOwnRequestsAreAnsweredToItAlone)
+{
+    SessionHub hub;
+    Client before;
+    hub.unsubscribe(hub.subscribe(before.subscriber())); // from here on, what nobody sees is kept
+    Types heard;
+    hub.listen("own", { [&](const RelayedMessage& m) { heard.push_back(m.type()); },
+                        [&](SessionEvent event, const std::string&) { heard.push_back("event " + std::to_string(int(event))); } });
+    hub.publish(message("iopub", "stream", "own"));
+    hub.publish(message("shell", "execute_reply", "own"));
+    Client a;
+    hub.subscribe(a.subscriber());
+    EXPECT_TRUE(a.got.empty()) << "not kept for a client yet to come";
+    hub.publish(message("iopub", "stream", "own"));
+    hub.publish(message("shell", "execute_reply", "own"));
+    hub.notify(SessionEvent::KernelRestarting, "");
+    EXPECT_EQ(a.got, Types({ "stream", "event " + std::to_string(int(SessionEvent::KernelRestarting)) }));
+    hub.unlisten("own");
+    hub.publish(message("shell", "execute_reply", "own"));
+    EXPECT_EQ(heard, Types({ "stream", "execute_reply", "stream", "execute_reply", "event " + std::to_string(int(SessionEvent::KernelRestarting)) }));
+}
+
+TEST(SessionHubTest, AReplyCanBeChangedOnItsWay)
+{
+    SessionHub hub;
+    json got;
+    Subscriber s;
+    s.onMessage = [&](const RelayedMessage& m) { got = m.content(); };
+    const auto id = hub.subscribe(std::move(s));
+    int asked = 0;
+    hub.expectReply("r", id, [&](const RelayedMessage&) -> std::optional<json> { ++asked; return json{ { "changed", true } }; });
+    hub.publish(message("iopub", "stream", "r"));
+    EXPECT_EQ(asked, 0);
+    hub.publish(message("shell", "execute_reply", "r"));
+    EXPECT_EQ(got, json({ { "changed", true } }));
+    hub.expectReply("s", id, [&](const RelayedMessage&) -> std::optional<json> { ++asked; return std::nullopt; });
+    hub.publish(message("shell", "execute_reply", "s"));
+    EXPECT_EQ(asked, 2);
+    EXPECT_FALSE(got.contains("changed"));
+}
+
 TEST(SessionHubTest, KnowsWhetherTheKernelIsBusy)
 {
     SessionHub hub;

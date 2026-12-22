@@ -60,6 +60,24 @@ add_library(themisto_core STATIC
     ${JOVIAN_SOURCE_DIR}/themisto/runtimes.cpp
     ${JOVIAN_SOURCE_DIR}/themisto/runtimes.hpp
     ${JOVIAN_SOURCE_DIR}/themisto/this_machine.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/r_code.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/r_code.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/program.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/program.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/library_lock.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/library_lock.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/library_use.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/library_use.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/kernel_calls.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/kernel_calls.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/busy_helpers.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/busy_helpers.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/installs.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/installs.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/r_packages.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/r_packages.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/python_packages.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/python_packages.hpp
     ${JOVIAN_SOURCE_DIR}/themisto/auth.cpp
     ${JOVIAN_SOURCE_DIR}/themisto/auth.hpp
     ${JOVIAN_SOURCE_DIR}/themisto/contents.cpp
@@ -117,6 +135,18 @@ target_compile_features(runtimes_test PRIVATE cxx_std_23)
 target_include_directories(runtimes_test PRIVATE ${JOVIAN_INCLUDE_DIR} ${JOVIAN_SOURCE_DIR})
 target_link_libraries(runtimes_test PRIVATE themisto_core GTest::gtest_main)
 add_test(NAME RuntimesTest COMMAND runtimes_test)
+
+add_executable(r_code_test themisto/r_code_test.cpp)
+target_compile_features(r_code_test PRIVATE cxx_std_23)
+target_include_directories(r_code_test PRIVATE ${JOVIAN_INCLUDE_DIR} ${JOVIAN_SOURCE_DIR})
+target_link_libraries(r_code_test PRIVATE themisto_core GTest::gtest_main)
+add_test(NAME RCodeTest COMMAND r_code_test)
+
+add_executable(packages_test themisto/packages_test.cpp)
+target_compile_features(packages_test PRIVATE cxx_std_23)
+target_include_directories(packages_test PRIVATE ${JOVIAN_INCLUDE_DIR} ${JOVIAN_SOURCE_DIR})
+target_link_libraries(packages_test PRIVATE themisto_core GTest::gtest_main)
+add_test(NAME PackagesTest COMMAND packages_test)
 
 # Each test that needs a kernel starts a real R process (~0.7s locally,
 # several times that on a cold CI runner) and there are ~20 of them, so

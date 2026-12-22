@@ -37,6 +37,7 @@
 #include "http_api.hpp"
 #include "jupyterhub.hpp"
 #include "kernelspecs.hpp"
+#include "python_packages.hpp"
 #include "session_registry.hpp"
 #include "ws_relay.hpp"
 
@@ -217,6 +218,39 @@ int main(int argc, char* argv[])
         return 0;
     }
 
+    // --install python|python-environment: does what the request on stdin says (as POST /installs/<what> takes it, and
+    // answered the same way, a JSON object on each line), without a supervisor, and so without looking at sessions.
+    if (args.count("install"))
+    {
+        auto send = [](adrastea::json event, const char* type) {
+            event["type"] = type;
+            std::cout << event.dump(-1, ' ', false, adrastea::json::error_handler_t::replace) << std::endl;
+        };
+        themisto::InstallReport report;
+        report.output = [&](const std::string& line) { send({ { "line", line } }, "output"); };
+        try
+        {
+            const auto request = adrastea::json::parse(std::cin);
+            if (args["install"] == "python") send(themisto::ensurePythonPackages(nullptr, request, report), "result");
+            else if (args["install"] == "python-environment")
+            {
+                themisto::ensurePythonEnvironment(nullptr, request, report);
+                send(adrastea::json::object(), "result");
+            }
+            else throw std::invalid_argument("--install takes python or python-environment");
+            return 0;
+        }
+        catch (const themisto::CallError& e)
+        {
+            send({ { "name", e.name }, { "message", e.what() } }, "error");
+        }
+        catch (const std::exception& e)
+        {
+            send({ { "name", "Error" }, { "message", e.what() } }, "error");
+        }
+        return 1;
+    }
+
     std::string kernelExePath = args.count("kernel-exe") ? args["kernel-exe"] : siblingExePath(argv[0], "elara");
     std::string pythonKernelExePath = args.count("python-kernel-exe") ? args["python-kernel-exe"]
                                                                        : siblingExePath(argv[0], "carpo");
@@ -246,6 +280,8 @@ int main(int argc, char* argv[])
     themisto::SessionRegistry registry(kernelExePaths, registrationIp,
         // --replay-buffer-mb N: how much output is kept for a session nobody is attached to
         args.count("replay-buffer-mb") ? std::stoul(args["replay-buffer-mb"]) << 20 : themisto::SessionHub::kDefaultReplayBytes);
+    // --no-busy-helper: completion and inspection wait for a busy R session's cell, with no helper R process to answer
+    registry.useBusyHelpers(!args.count("no-busy-helper"));
     registry.startRegistrationListener();
 
     // The token every client request must carry (access.hpp). The parent
@@ -355,13 +391,10 @@ int main(int argc, char* argv[])
     }
 
     // Each kernel gets a real shutdown_request, as stopSession() always does.
-    for (const auto& session : registry.listSessions())
-    {
-        registry.stopSession(session.value("sessionId", ""));
-    }
+    registry.stopAll();
     // Not httpApi.stop(), which would wait for every open WebSocket: stopping the sessions has told their clients
     // (a moment for that to go out), and nothing else is left to finish.
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    if (activity.openConnections() > 0) std::this_thread::sleep_for(std::chrono::milliseconds(200));
     std::cout.flush();
     std::cerr.flush();
     std::_Exit(0);

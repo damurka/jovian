@@ -11,6 +11,12 @@ interface QueuedExecution {
     timestamp: number;
 }
 
+interface QueuedTask {
+    run: () => Promise<unknown>;
+    resolve: (result: any) => void;
+    reject: (error: Error) => void;
+}
+
 interface PendingExecution {
     stopOnError: boolean;
     output: JupyterMessage[];
@@ -39,7 +45,8 @@ const DEFAULT_IDLE_WAIT_MS = 2000;
 const ABORTED_MESSAGE = 'Execution aborted: an earlier execution failed with stopOnError';
 
 export class ExecutionQueue {
-    private queue: QueuedExecution[] = [];
+    private queue: Array<QueuedExecution | QueuedTask> = [];
+    private task: QueuedTask | undefined; // the one running
     private executing: boolean = false;
     private addon: any;
     private maxSize: number;
@@ -87,6 +94,32 @@ export class ExecutionQueue {
         });
     }
 
+    /**
+     * Runs `task` in its turn among the executions: after those queued before it, and before any queued after. For
+     * what the kernel is asked in another way than by an execution of this queue's.
+     */
+    run<T>(task: () => Promise<T>): Promise<T> {
+        return new Promise((resolve, reject) => {
+            if (this.queue.length >= this.maxSize) {
+                reject(new Error('Execution queue is full'));
+                return;
+            }
+            this.queue.push({ run: task, resolve, reject });
+            if (!this.executing) this.processNext();
+        });
+    }
+
+    private runTask(task: QueuedTask): void {
+        this.task = task;
+        const next = () => {
+            // (unless clear() took it off meanwhile, and something else is running)
+            if (this.task !== task) return;
+            this.task = undefined;
+            this.processNext();
+        };
+        task.run().then((result) => { task.resolve(result); next(); }, (error) => { task.reject(error); next(); });
+    }
+
     private processNext(): void {
         if (this.queue.length === 0) {
             this.executing = false;
@@ -95,6 +128,10 @@ export class ExecutionQueue {
 
         this.executing = true;
         const item = this.queue.shift()!;
+        if ('run' in item) {
+            this.runTask(item);
+            return;
+        }
         const queuedMs = Date.now() - item.timestamp;
 
         let msgId: string;
@@ -322,6 +359,10 @@ export class ExecutionQueue {
         const aborted = this.queue;
         this.queue = [];
         for (const item of aborted) {
+            if ('run' in item) {
+                item.reject(new Error(ABORTED_MESSAGE));
+                continue;
+            }
             item.resolve({
                 success: false,
                 status: 'aborted',
@@ -347,6 +388,8 @@ export class ExecutionQueue {
         // promise that silently hangs forever (or rejects long after the
         // caller stopped caring, once its timeout eventually fires).
         this.pending.forEach(pending => pending.reject(new Error(reason)));
+        this.task?.reject(new Error(reason));
+        this.task = undefined;
     }
 
     get size(): number {

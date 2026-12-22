@@ -60,7 +60,7 @@ Each is a real Jupyter request answered by the kernel; each rejects on an `error
 
 `waitForCell: false` (for as-you-type requests): when a cell is running and the answer would have to wait for it, resolve at once with nothing found and `metadata['jovian/busy'] = true` instead. `timeout` (ms, default 10 000) is how long to wait for the reply.
 
-`request()` is the generic form behind the methods above; it always sends the request to the session's own kernel (no helper). It accepts the request types in the [whitelist](../protocol.md#client--themisto); the reply type is derived by replacing `_request` with `_reply`. It is not for `execute_request`, `input_reply` or `shutdown_request`.
+`request()` is the generic form behind the methods above; it accepts the request types in the [whitelist](../protocol.md#client--themisto); the reply type is derived by replacing `_request` with `_reply`. It is not for `execute_request`, `input_reply` or `shutdown_request`.
 
 ## What only one kernel can do: `session.r`, `session.stata`
 
@@ -68,7 +68,7 @@ An R session (Elara) has `session.r`, an `RSession` with its packages, R's help 
 
 ## R packages (`session.r`)
 
-R sessions (Elara) only: answered by the kernel's own R code (`.jv.rpc.*` in `packages/hera/R/packages.R`, called through `rpc.R`, as Ark's `.ps.rpc.pkg_*`) -- except `installPackages()`, which goes through the session manager's installer (`manager.ensureRPackage()`, see [Installing R packages](../guides/environments.md)). A session loads no package of its own besides R's, so any package can be installed, updated or removed — unless the user's code has loaded it (on Windows a loaded package's DLL cannot be replaced). Repositories: `options.repos` first, then the session's own (`getOption("repos")`, CRAN's cloud mirror when unset); for `installPackages()`, then CRAN.
+R sessions (Elara) only: answered by the kernel's own R code (`.jv.rpc.*` in `packages/hera/R/packages.R`, called through `rpc.R`, as Ark's `.ps.rpc.pkg_*`), which the supervisor asks (`POST /sessions/:id/r/:method`) -- except `installPackages()`, which goes through the session manager's installer (`manager.ensureRPackage()`, see [Installing R packages](../guides/environments.md)). A session loads no package of its own besides R's, so any package can be installed, updated or removed — unless the user's code has loaded it (on Windows a loaded package's DLL cannot be replaced). Repositories: `options.repos` first, then the session's own (`getOption("repos")`, CRAN's cloud mirror when unset); for `installPackages()`, then CRAN.
 
 | Method | Description |
 |---|---|

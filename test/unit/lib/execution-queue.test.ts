@@ -318,6 +318,48 @@ test('ExecutionQueue', async (t) => {
         assert.strictEqual(queue.fail('msg-1', new Error('again')), false, 'an id that is not in flight is not the queue\'s');
     });
 
+    await t.test('run() takes its turn among the executions, and holds up those behind it', async () => {
+        const emitter = new EventEmitter();
+        const sent: string[] = [];
+        const queue = new ExecutionQueue({ execute: (code: string) => { sent.push(code); return code; } }, emitter);
+        const finish = (id: string) => {
+            emitter.emit('message', message('execute_reply', id, { status: 'ok', execution_count: 1 }));
+            emitter.emit('message', message('status', id, { execution_state: 'idle' }));
+        };
+        let answer!: (value: number) => void;
+        const first = queue.execute('first');
+        const task = queue.run(() => { sent.push('task'); return new Promise<number>((resolve) => { answer = resolve; }); });
+        const failing = queue.run(async () => { throw new Error('no such table'); });
+        const last = queue.execute('last');
+        assert.deepStrictEqual(sent, ['first']);
+        finish('first');
+        await first;
+        assert.deepStrictEqual(sent, ['first', 'task']);
+        assert.strictEqual(queue.busy, true);
+        answer(42);
+        assert.strictEqual(await task, 42);
+        await assert.rejects(failing, /no such table/);
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.deepStrictEqual(sent, ['first', 'task', 'last']);
+        finish('last');
+        assert.strictEqual((await last).success, true);
+        assert.strictEqual(queue.busy, false);
+    });
+
+    await t.test('clear() ends a running task\'s wait, and its late end starts nothing', async () => {
+        const sent: string[] = [];
+        const queue = new ExecutionQueue({ execute: (code: string) => { sent.push(code); return code; } }, new EventEmitter());
+        let end!: () => void;
+        const task = queue.run(() => new Promise<void>((resolve) => { end = resolve; }));
+        queue.clear('the kernel ended');
+        await assert.rejects(task, /the kernel ended/);
+        queue.execute('next').catch(() => { /* never answered here */ });
+        queue.execute('behind').catch(() => { /* never answered here */ });
+        end();
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.deepStrictEqual(sent, ['next']);
+    });
+
     await t.test('should clear queue', async () => {
         const emitter = new EventEmitter();
         const mockAddon = { execute: () => 'msg-x' };

@@ -5,9 +5,12 @@ import { dirname } from 'path';
 import type { EngineOptions, SessionStatusInfo } from '../types/index.js';
 import { Logger } from '../utils/logger.js';
 import { supervisorExecutable } from './native-paths.js';
+import { install, supervisorRequest, type InstallListener } from './supervisor-http.js';
 
 /** Kernel output lines worth attaching to an error. */
 const NOTABLE_OUTPUT = /error|fatal|warning|failed|cannot|not found|no such/i;
+/** The version of the supervisor's API this library uses (kApiVersion in native/src/themisto/http_api.hpp). */
+const API_VERSION = 2;
 /** How far back describeKernelExit() looks for what a crashed kernel printed. */
 const KERNEL_EXIT_OUTPUT_WINDOW_MS = 15_000;
 
@@ -128,16 +131,22 @@ export class SupervisorClient {
     private readonly logger: Logger;
     private readonly forwardKernelOutput: boolean;
     private readonly persistent: PersistentSupervisorOptions | undefined;
+    private readonly busyHelper: boolean;
     // The supervisor's stderr is where every kernel's start-up output ends up
     // ([elara] ..., [carpo] ...). It is kept, not printed, unless asked for,
     // and attached to the error when a kernel fails to start or exits
     // unexpectedly.
     private readonly recentOutput: { text: string; at: number }[] = [];
 
-    constructor(logger: Logger, options: { forwardKernelOutput?: boolean; persistent?: PersistentSupervisorOptions | undefined } = {}) {
+    constructor(logger: Logger, options: { forwardKernelOutput?: boolean; persistent?: PersistentSupervisorOptions | undefined; busyHelper?: boolean } = {}) {
         this.logger = logger;
         this.forwardKernelOutput = options.forwardKernelOutput ?? false;
         this.persistent = options.persistent;
+        this.busyHelper = options.busyHelper ?? true;
+    }
+
+    private sessionBody(options: Partial<EngineOptions>): Record<string, unknown> {
+        return { ...buildSessionOptionsBody(options), ...(this.busyHelper ? {} : { busyHelper: false }) };
     }
 
     /** Whether the supervisor is meant to outlive this process. */
@@ -188,7 +197,7 @@ export class SupervisorClient {
 
         const stateFile = this.persistent.stateFile;
         const known = readSupervisorState(stateFile);
-        if (known && await this.answers(known)) {
+        if (known && await this.isUsable(known)) {
             this.logger.info(`Reconnected to the supervisor (pid ${known.pid})`);
             return known;
         }
@@ -216,6 +225,11 @@ export class SupervisorClient {
             if (started && started.token !== known?.token && await this.answers(started)) {
                 return started;
             }
+            if (known && await this.answers(known)) {
+                // an older one, with nothing running in it (else it is usable): this library's takes its place
+                this.logger.info(`Replacing the supervisor of an older version (pid ${known.pid})`);
+                await supervisorRequest(known, 'POST', '/shutdown').catch(() => undefined);
+            }
             const endpoint = await this.spawnSupervisor();
             writeSupervisorState(stateFile, endpoint);
             return endpoint;
@@ -239,6 +253,18 @@ export class SupervisorClient {
             } catch { /* the lock went between the look and the removal: someone holds a fresh one */ }
             return undefined;
         }
+    }
+
+    // Whether a recorded supervisor is there and to be used: one of this version, or an older one that has sessions,
+    // which are not to be lost (what only a newer one can do then fails, saying so).
+    private async isUsable(endpoint: SupervisorEndpoint): Promise<boolean> {
+        if (!await this.answers(endpoint)) return false;
+        const about = await supervisorRequest(endpoint, 'GET', '/').catch(() => undefined);
+        if ((about?.body?.api ?? 1) >= API_VERSION) return true;
+        const listed = await supervisorRequest(endpoint, 'GET', '/sessions').catch(() => undefined);
+        if (listed?.body?.sessions?.length === 0) return false;
+        this.logger.warn(`The running supervisor (pid ${endpoint.pid}) is of an older version of Jovian; it is replaced once it has no sessions left`);
+        return true;
     }
 
     // Whether a recorded supervisor is still there and takes its token.
@@ -336,18 +362,25 @@ export class SupervisorClient {
     async createSession(options: EngineOptions): Promise<SessionConnectionInfo> {
         const endpoint = await this.endpoint();
 
-        const res = await fetch(`${endpoint.httpBase}/sessions`, {
-            method: 'POST',
-            headers: supervisorHeaders(endpoint.token, { 'content-type': 'application/json' }),
-            body: JSON.stringify(buildSessionOptionsBody(options))
-        });
-
-        const body = await res.json() as CreateSessionResponse;
-        if (!res.ok || !body.sessionId) {
-            throw new Error(this.withKernelOutput(body.error ?? `Supervisor failed to create session (HTTP ${res.status})`));
+        // (it may take long: a session waits for an install into its library to finish)
+        const answer = await supervisorRequest(endpoint, 'POST', '/sessions', this.sessionBody(options));
+        const body = answer.body as CreateSessionResponse | undefined;
+        if (answer.status !== 200 || !body?.sessionId) {
+            throw new Error(this.withKernelOutput(body?.error ?? `Supervisor failed to create session (HTTP ${answer.status})`));
         }
 
         return { sessionId: body.sessionId, httpBase: endpoint.httpBase, wsBase: endpoint.wsBase, token: endpoint.token };
+    }
+
+    /** Has the supervisor install packages (`r`, `python`) or make a `python-environment`: see supervisor-http.ts. */
+    async install<Result, Progress = never>(what: string, request: object, listener: InstallListener<Progress>): Promise<Result> {
+        try {
+            return await install<Result, Progress>(await this.endpoint(), what, request, listener);
+        } catch (error) {
+            // the packages session's R did not start: with what it said, as for any session
+            if ((error as Error).name === 'KernelStart') throw new Error(this.withKernelOutput((error as Error).message));
+            throw error;
+        }
     }
 
     /** Every session the supervisor has (all of them: it does not know which client created which). */
@@ -393,7 +426,7 @@ export class SupervisorClient {
         const res = await fetch(`${info.httpBase}/sessions/${info.sessionId}/restart`, {
             method: 'POST',
             headers: supervisorHeaders(info.token, options ? { 'content-type': 'application/json' } : {}),
-            ...(options ? { body: JSON.stringify(buildSessionOptionsBody(options)) } : {})
+            ...(options ? { body: JSON.stringify(this.sessionBody(options)) } : {})
         });
         const body = await res.json() as CreateSessionResponse;
         if (!res.ok || !body.sessionId) {
@@ -404,11 +437,21 @@ export class SupervisorClient {
     /**
      * Stops the supervisor for good: in persistent mode it is asked to shut
      * down (stopping every session it still has) and forgotten; otherwise
-     * this is kill(true).
+     * it is asked too -- it has R processes of its own to end -- and killed
+     * if it takes long.
      */
     async shutdown(): Promise<void> {
         if (!this.persistent) {
-            this.kill(true);
+            const child = this.child;
+            if (child && child.exitCode === null && child.signalCode === null) {
+                const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+                let timer: ReturnType<typeof setTimeout> | undefined;
+                const tooLong = new Promise<void>((resolve) => { timer = setTimeout(resolve, 5000); });
+                const asked = this.readyPromise?.then((endpoint) => supervisorRequest(endpoint, 'POST', '/shutdown')).catch(() => undefined);
+                await Promise.race([Promise.all([asked, exited]), tooLong]);
+                clearTimeout(timer);
+                this.kill(true);
+            }
             return;
         }
         const endpoint = readSupervisorState(this.persistent.stateFile) ?? (this.readyPromise ? await this.readyPromise.catch(() => undefined) : undefined);
@@ -436,7 +479,7 @@ export class SupervisorClient {
      */
     kill(expected = false): void {
         if (this.persistent) return;
-        if (this.child && !this.child.killed) {
+        if (this.child && !this.child.killed && this.child.exitCode === null) {
             const message = `Force-killing supervisor process (pid ${this.child.pid})`;
             if (expected) this.logger.debug(message);
             else this.logger.warn(message);

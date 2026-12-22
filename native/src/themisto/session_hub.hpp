@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 
@@ -50,6 +51,9 @@ namespace themisto
         // form when the message has buffers.
         const Frame& jupyter() const;
 
+        // The same message, saying something else.
+        RelayedMessage withNewContent(adrastea::json content) const;
+
     private:
         std::string withContent(const adrastea::json& envelope) const;
 
@@ -86,6 +90,13 @@ namespace themisto
         std::function<void(SessionEvent, const std::string& detail)> onEvent;
     };
 
+    // Themisto itself, waiting for what comes of one request of its own. Called as a Subscriber is.
+    struct Listener
+    {
+        std::function<void(const RelayedMessage&)> onMessage;
+        std::function<void(SessionEvent, const std::string& detail)> onEvent;
+    };
+
     // The clients of one session, any number of them. It outlives the kernel
     // process: a restart hands it to the new one, so nobody is disconnected.
     //
@@ -109,8 +120,17 @@ namespace themisto
         void unsubscribe(SubscriberId id);
         std::size_t subscriberCount() const;
 
-        // Before sending a request: its reply is for this client.
-        void expectReply(const std::string& msgId, SubscriberId id);
+        // Looks at a request's reply before the client gets it; what it returns replaces its content. Called without
+        // the hub's lock.
+        using OnReply = std::function<std::optional<adrastea::json>(const RelayedMessage&)>;
+
+        // Before sending a request: its reply is for this client (0: for everyone).
+        void expectReply(const std::string& msgId, SubscriberId id, OnReply onReply = {});
+
+        // Before sending a request of Themisto's own: its reply is for the listener alone, its output for the clients
+        // too (but not kept for one that is yet to come). Once unlisten() returns, the listener is not called any more.
+        void listen(const std::string& msgId, Listener listener);
+        void unlisten(const std::string& msgId);
 
         void publish(const RelayedMessage& message);
         void notify(SessionEvent event, const std::string& detail);
@@ -125,7 +145,13 @@ namespace themisto
         mutable std::mutex m_mutex;
         std::map<SubscriberId, Subscriber> m_subscribers;
         SubscriberId m_nextId = 1;
-        std::unordered_map<std::string, SubscriberId> m_requests;
+        struct Request
+        {
+            SubscriberId client = 0;
+            OnReply onReply;
+        };
+        std::unordered_map<std::string, Request> m_requests;
+        std::unordered_map<std::string, Listener> m_listeners;
 
         // Only once a client has been: nothing before the first is missed by anyone.
         bool m_hadSubscriber = false;

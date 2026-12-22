@@ -409,7 +409,7 @@ namespace elara
     // {status:"error", ename, evalue, traceback:[]}. One bad expression must
     // not sink the others (or the execution itself), so each is evaluated
     // separately and R-level failures come back as that expression's error.
-    // The user expression Jovian adds to every cell for its busy-time helper (R_STATE_KEY in lib/session/r-helper.ts):
+    // The user expression Themisto adds to every cell for its busy-time helper (kRStateKey in themisto/r_code.hpp):
     // what the session has attached, defined and loaded. Answered here, from search(), ls() and loadedNamespaces(),
     // as {"search": [...], "globals": [...], "loaded": [...]} -- not by evaluating the expression it came with, which
     // would parse, run, print and re-read R code after every cell.

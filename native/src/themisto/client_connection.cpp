@@ -170,7 +170,9 @@ namespace themisto
                 // waiting for a reply that will never exist.
                 std::string error;
                 if (!m_registry.sendRequest(m_sessionId, frame.value("channel", "shell"), frame.value("msgType", ""), id,
-                                            frame.value("content", json::object()), error, m_subscriber))
+                                            frame.value("content", json::object()), error, m_subscriber,
+                                            // false: complete/inspect say so, rather than wait, when a cell is running
+                                            frame.value("waitForCell", true)))
                 {
                     refuse(error);
                 }

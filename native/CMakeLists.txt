@@ -147,6 +147,24 @@ set(THEMISTO_SOURCES
     ${JOVIAN_SOURCE_DIR}/themisto/runtimes.cpp
     ${JOVIAN_SOURCE_DIR}/themisto/runtimes.hpp
     ${JOVIAN_SOURCE_DIR}/themisto/this_machine.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/r_code.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/r_code.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/program.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/program.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/library_lock.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/library_lock.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/library_use.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/library_use.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/kernel_calls.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/kernel_calls.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/busy_helpers.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/busy_helpers.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/installs.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/installs.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/r_packages.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/r_packages.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/python_packages.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/python_packages.hpp
     ${JOVIAN_SOURCE_DIR}/themisto/auth.cpp
     ${JOVIAN_SOURCE_DIR}/themisto/auth.hpp
     ${JOVIAN_SOURCE_DIR}/themisto/jupyterhub.cpp

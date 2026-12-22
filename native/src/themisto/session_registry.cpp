@@ -83,6 +83,14 @@ namespace themisto
         return "unknown";
     }
 
+    std::string libraryOf(const SessionOptions& options)
+    {
+        if (options.kernelType == "python") return libraryKey(options.venvPath);
+        if (options.kernelType != "r") return "";
+        const std::vector<std::string> libraries = splitPathList(options.rLibs);
+        return libraries.empty() ? "" : libraryKey(libraries.front());
+    }
+
     Session::~Session()
     {
         polling = false;
@@ -112,7 +120,21 @@ namespace themisto
         , m_kernelSpecs(kernelTypes(m_kernelExePaths))
         , m_replayBytes(replayBytes)
         , m_registrationIp(std::move(registrationIp))
+        , m_busyHelpers(std::make_unique<BusyHelpers>(*this))
     {
+    }
+
+    void SessionRegistry::stopAll()
+    {
+        m_stopping = true;
+        std::vector<std::string> ids;
+        {
+            std::lock_guard<std::mutex> lock(m_sessionsMutex);
+            for (const auto& [id, session] : m_sessions) ids.push_back(id);
+        }
+        std::vector<std::thread> stops;
+        for (const std::string& id : ids) stops.emplace_back([this, id] { stopSession(id); });
+        for (std::thread& stop : stops) stop.join();
     }
 
     std::shared_ptr<std::recursive_mutex> SessionRegistry::getSessionOperationLock(const std::string& id)
@@ -128,6 +150,8 @@ namespace themisto
 
     SessionRegistry::~SessionRegistry()
     {
+        m_stopping = true;
+        m_busyHelpers.reset(); // their threads use the rest
         // Safety net only, for sessions the caller never explicitly
         // stopped -- skip anything stopSession() already tore down.
         // stopChannels()/kill() aren't safe to call twice: stopChannels()
@@ -250,9 +274,27 @@ namespace themisto
         return config;
     }
 
-    std::string SessionRegistry::createSession(SessionOptions options, std::string& error)
+    std::string SessionRegistry::createSession(SessionOptions options, std::string& error, const std::function<bool()>& cancelled)
     {
         std::string id = adrastea::newGuid().toString();
+        // Using its library from here on, though its kernel has yet to start (the packages session is the install's own).
+        LibraryUse::Lease starting;
+        if (const std::string library = libraryOf(options); !library.empty() && options.role != SessionRole::Packages)
+        {
+            starting = m_libraryUse.start(library, [&] {
+                std::cerr << "[themisto] waiting for the install into " << library << " to finish before starting a session on it" << std::endl;
+            }, [&] { return stopping() || (cancelled && cancelled()); });
+            if (!starting)
+            {
+                error = "the session was not started: its library was held by an install when the request was cancelled";
+                return std::string();
+            }
+        }
+        if (stopping())
+        {
+            error = "the supervisor is stopping";
+            return std::string();
+        }
         return createSessionWithId(id, std::move(options), error, std::make_shared<SessionHub>(m_replayBytes));
     }
 
@@ -668,7 +710,10 @@ namespace themisto
     {
         std::lock_guard<std::mutex> lock(m_sessionsMutex);
         std::vector<std::shared_ptr<Session>> result;
-        for (auto& [id, session] : m_sessions) result.push_back(session);
+        for (auto& [id, session] : m_sessions)
+        {
+            if (session->options.role == SessionRole::User) result.push_back(session);
+        }
         return result;
     }
 
@@ -683,9 +728,8 @@ namespace themisto
 
     json SessionRegistry::listSessions()
     {
-        std::lock_guard<std::mutex> lock(m_sessionsMutex);
         json result = json::array();
-        for (auto& [id, session] : m_sessions)
+        for (const auto& session : sessions())
         {
             result.push_back(sessionToJson(*session));
         }
@@ -727,9 +771,79 @@ namespace themisto
             { "stop_on_error", options.value("stopOnError", false) }
         };
 
+        noteExecution(*session, msgId, content, client);
         adrastea::Message req({ "client_id" }, header, json::object(), json::object(), content, adrastea::buffer_sequence());
-        session->hub->expectReply(msgId, client);
         session->client->sendOnShell(std::move(req));
+        return true;
+    }
+
+    void SessionRegistry::noteExecution(Session& session, const std::string& msgId, json& content, SessionHub::SubscriberId client)
+    {
+        if (session.options.role != SessionRole::User)
+        {
+            session.hub->expectReply(msgId, client);
+            return;
+        }
+        const bool isR = session.options.kernelType == "r";
+        const std::string code = content.contains("code") && content["code"].is_string() ? content["code"].get<std::string>() : "";
+        session.cells->started(msgId, isR ? analyzeR(code) : RCodeFacts());
+
+        // (without code nothing changes: it is a question to the kernel)
+        const bool asked = isR && !code.empty();
+        bool ours = false;
+        if (asked)
+        {
+            json& expressions = content["user_expressions"];
+            if (!expressions.is_object()) expressions = json::object();
+            ours = expressions.emplace(kRStateKey, kRStateExpression).second; // else an older client's, which it reads itself
+            if (session.options.busyHelper && m_useBusyHelpers && !content.value("silent", false)) m_busyHelpers->cellStarted(session, msgId);
+        }
+        session.hub->expectReply(msgId, client, [cells = session.cells, msgId, asked, ours](const RelayedMessage& reply) -> std::optional<json> {
+            cells->finished(msgId, asked ? stateFromReply(reply.content()) : std::nullopt);
+            if (!ours || !reply.content().contains("user_expressions")) return std::nullopt;
+            json without = reply.content();
+            if (without["user_expressions"].is_object()) without["user_expressions"].erase(kRStateKey);
+            return without;
+        });
+    }
+
+    bool SessionRegistry::answerForBusy(Session& session, const json& header, const json& content, SessionHub::SubscriberId client, bool waitForCell)
+    {
+        const std::string type = header.value("msg_type", "");
+        const std::string& kernel = session.options.kernelType;
+        // (Python's kernel answers these while a cell runs)
+        if ((type != "complete_request" && type != "inspect_request") || session.options.role != SessionRole::User ||
+            kernel == "python" || !session.cells->any()) return false;
+        if (kernel == "r" && session.options.busyHelper && m_useBusyHelpers)
+        {
+            m_busyHelpers->answer(session, header, content, client, waitForCell);
+            return true;
+        }
+        if (waitForCell) return false;
+        sayBusy(*session.hub, session.id, header, content, client);
+        return true;
+    }
+
+    bool SessionRegistry::passOn(const std::string& sessionId, json header, json content, SessionHub::SubscriberId client)
+    {
+        std::lock_guard<std::recursive_mutex> opLock(*getSessionOperationLock(sessionId));
+        auto session = getSession(sessionId);
+        if (!session || !session->client) return false;
+
+        SessionHub::OnReply onReply;
+        if (session->options.kernelType == "r" && header.value("msg_type", "") == "complete_request")
+        {
+            // R's completer knows only what exists in the session; names defined earlier in the code being typed
+            // (not run yet) come from reading it.
+            onReply = [request = content](const RelayedMessage& reply) -> std::optional<json> {
+                const json& code = request.value("code", json());
+                if (!code.is_string() || !reply.content().is_object() || reply.content().value("status", "") != "ok") return std::nullopt;
+                const std::string text = code.get<std::string>();
+                return withNames(reply.content(), text, request.value("cursor_pos", std::size_t(0)), analyzeR(text).defines);
+            };
+        }
+        session->hub->expectReply(header.value("msg_id", ""), client, std::move(onReply));
+        session->client->sendOnShell(adrastea::Message({ "client_id" }, std::move(header), json::object(), json::object(), std::move(content), adrastea::buffer_sequence()));
         return true;
     }
 
@@ -756,7 +870,13 @@ namespace themisto
         }
         const std::string msgId = request.header.value("msg_id", "");
         const std::string type = request.header.value("msg_type", "");
-        if (type.ends_with("_request")) session->hub->expectReply(msgId, client);
+        if (type == "complete_request" || type == "inspect_request")
+        {
+            return answerForBusy(*session, request.header, request.content, client, true) ||
+                   passOn(sessionId, std::move(request.header), std::move(request.content), client);
+        }
+        if (type == "execute_request" && request.content.is_object()) noteExecution(*session, msgId, request.content, client);
+        else if (type.ends_with("_request")) session->hub->expectReply(msgId, client);
 
         if (type == "interrupt_request" && session->options.kernelType == "jupyter" && session->options.kernelInterruptMode != "message")
         {
@@ -775,7 +895,7 @@ namespace themisto
 
     bool SessionRegistry::sendRequest(const std::string& sessionId, const std::string& channel, const std::string& msgType,
                                       const std::string& msgId, const json& content, std::string& error,
-                                      SessionHub::SubscriberId client)
+                                      SessionHub::SubscriberId client, bool waitForCell)
     {
         static const std::set<std::string> kShellRequests = {
             "complete_request", "inspect_request", "is_complete_request", "kernel_info_request",
@@ -809,6 +929,11 @@ namespace themisto
 
         json header = adrastea::makeHeader(msgType, "client_user", sessionId);
         header["msg_id"] = msgId;
+        if (msgType == "complete_request" || msgType == "inspect_request")
+        {
+            const json request = content.is_object() ? content : json::object();
+            return answerForBusy(*session, header, request, client, waitForCell) || passOn(sessionId, header, request, client);
+        }
         // (a comm_* message has no reply)
         if (msgType.ends_with("_request")) session->hub->expectReply(msgId, client);
 

@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert';
-import { existsSync, mkdtempSync, realpathSync, rmSync } from 'fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
+import { createServer } from 'http';
+import type { AddressInfo } from 'net';
 import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
@@ -1315,6 +1317,36 @@ comm$send(list(second = 2))
         } finally {
             await second.stopAll();
             assert.ok(!existsSync(stateFile), 'stopAll() forgets the supervisor');
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    await t.test('persistent: a supervisor of an older version is replaced, unless it has sessions', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'jovian-old-'));
+        const stateFile = join(dir, 'supervisor.json');
+        const asked: string[] = [];
+        let sessions: object[] = [{ sessionId: 'kept', status: 'running' }];
+        // what a supervisor answered before GET / said which version of its API it has
+        const old = createServer((request, response) => {
+            asked.push(`${request.method} ${request.url}`);
+            response.setHeader('content-type', 'application/json');
+            response.end(JSON.stringify(request.url === '/sessions' ? { sessions } : {}));
+        });
+        await new Promise<void>((resolve) => old.listen(0, '127.0.0.1', resolve));
+        const httpBase = `http://127.0.0.1:${(old.address() as AddressInfo).port}`;
+        writeFileSync(stateFile, JSON.stringify({ httpBase, wsBase: httpBase, token: 'x', pid: 1 }));
+        const manager = () => new SessionManager({ logLevel: 'silent', persistent: { stateFile, idleShutdownMinutes: 5 } });
+        const second = manager();
+        try {
+            assert.deepStrictEqual((await manager().listSessions()).map((s) => s.sessionId), ['kept']);
+            assert.ok(!asked.includes('POST /shutdown'));
+            sessions = [];
+            assert.deepStrictEqual(await second.listSessions(), []);
+            assert.ok(asked.includes('POST /shutdown'), asked.join(', '));
+            assert.notStrictEqual(JSON.parse(readFileSync(stateFile, 'utf8')).httpBase, httpBase, 'a new one is recorded');
+        } finally {
+            await second.stopAll();
+            old.close();
             rmSync(dir, { recursive: true, force: true });
         }
     });

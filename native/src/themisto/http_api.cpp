@@ -1,7 +1,10 @@
 #include "http_api.hpp"
 
 #include "access.hpp"
+#include "kernel_calls.hpp"
+#include "python_packages.hpp"
 
+#include <chrono>
 #include <stdexcept>
 
 namespace themisto
@@ -45,6 +48,7 @@ namespace themisto
                 }
             }
             options.workingDirectory = body.value("workingDirectory", "");
+            options.busyHelper = body.value("busyHelper", true);
             return options;
         }
 
@@ -52,6 +56,33 @@ namespace themisto
         {
             res.status = status;
             res.set_content(body.dump(), "application/json");
+        }
+
+        // What `ask` gives, JSON text already, or why there is none.
+        void sendAnswer(httplib::Response& res, const std::function<std::string()>& ask)
+        {
+            try
+            {
+                res.set_content(ask(), "application/json");
+            }
+            catch (const CallError& e)
+            {
+                sendJson(res, e.status, { { "error", e.what() }, { "name", e.name } });
+            }
+            catch (const std::exception& e)
+            {
+                sendJson(res, 400, { { "error", e.what() } });
+            }
+        }
+
+        // How long to wait for the kernel: `timeout` in the query (ms), and no longer than the client is there.
+        KernelWait waitFor(const httplib::Request& req, long long timeoutMs)
+        {
+            if (req.has_param("timeout")) timeoutMs = std::stoll(req.get_param_value("timeout"));
+            KernelWait wait;
+            wait.timeout = std::chrono::milliseconds(timeoutMs);
+            wait.cancelled = req.is_connection_closed;
+            return wait;
         }
     }
 
@@ -124,7 +155,7 @@ namespace themisto
     }
 
     HttpApi::HttpApi(SessionRegistry& registry, Activity& activity, ServerOptions options)
-        : m_registry(registry), m_activity(activity), m_options(std::move(options)), m_route(regexEscape(m_options.base))
+        : m_registry(registry), m_activity(activity), m_options(std::move(options)), m_route(regexEscape(m_options.base)), m_rPackages(registry)
     {
         // Every request, a WebSocket's included, is looked at here first.
         m_server.set_pre_routing_handler([this](const httplib::Request& req, httplib::Response& res) { return admit(req, res); });
@@ -135,6 +166,8 @@ namespace themisto
         m_server.new_task_queue = [] { return new httplib::ThreadPool(8, 1024); };
 
         mountSessions();
+        mountKernelCalls();
+        mountInstalls();
         if (m_options.webSockets) mountWebSockets();
         if (m_options.jupyterRoot)
         {
@@ -365,7 +398,7 @@ namespace themisto
         m_server.Get(m_route, [this](const httplib::Request& req, httplib::Response& res) {
             if (req.get_header_value("Accept").find("text/html") == std::string::npos)
             {
-                return sendJson(res, 200, { { "name", "themisto" }, { "sessions", m_registry.sessions().size() } });
+                return sendJson(res, 200, { { "name", "themisto" }, { "api", kApiVersion }, { "sessions", m_registry.sessions().size() } });
             }
             sendPage(res, 200, "<p>The kernel supervisor is running, with " + std::to_string(m_registry.sessions().size()) +
                                " kernel(s). It has no pages of its own: connect to it from an application" +
@@ -405,7 +438,7 @@ namespace themisto
 
             SessionOptions options = parseSessionOptions(body);
             std::string error;
-            std::string id = m_registry.createSession(options, error);
+            std::string id = m_registry.createSession(options, error, req.is_connection_closed);
             if (id.empty())
             {
                 sendJson(res, 500, { { "error", error } });
@@ -477,6 +510,113 @@ namespace themisto
                 return;
             }
             sendJson(res, 200, { { "sessionId", id }, { "status", "ready" } });
+        });
+    }
+
+    // What Themisto asks a session's kernel itself: its variables, its tables, what only an R session can do.
+    void HttpApi::mountKernelCalls()
+    {
+        m_server.Get(m_route + R"(sessions/([^/]+)/variables)", [this](const httplib::Request& req, httplib::Response& res) {
+            sendAnswer(res, [&] { return listVariables(m_registry, req.matches[1], waitFor(req, 60'000)); });
+        });
+
+        m_server.Get(m_route + R"(sessions/([^/]+)/table)", [this](const httplib::Request& req, httplib::Response& res) {
+            sendAnswer(res, [&] {
+                auto session = m_registry.getSession(req.matches[1]);
+                if (!session) throw CallError(404, "session not found");
+                const bool stata = session->options.kernelType == "stata";
+                session.reset();
+                json request = json::object();
+                if (!stata) request = { { "name", req.get_param_value("name") }, { "start", 1 }, { "count", 100 } };
+                for (const char* number : { "start", "count" })
+                {
+                    if (req.has_param(number)) request[number] = std::stoll(req.get_param_value(number));
+                }
+                if (stata)
+                {
+                    for (std::size_t i = 0; i < req.get_param_value_count("variable"); ++i) request["variables"].push_back(req.get_param_value("variable", i));
+                    if (req.has_param("formatted")) request["formatted"] = req.get_param_value("formatted") == "true";
+                }
+                return readTable(m_registry, req.matches[1], request, waitFor(req, 120'000));
+            });
+        });
+
+        // A method of hera's, the body being its arguments: var_list, pkg_list, is_installed, help_url, ...
+        m_server.Post(m_route + R"(sessions/([^/]+)/r/([a-z_]+))", [this](const httplib::Request& req, httplib::Response& res) {
+            sendAnswer(res, [&] {
+                return callR(m_registry, req.matches[1], req.matches[2], req.body.empty() ? json::object() : json::parse(req.body), waitFor(req, 120'000));
+            });
+        });
+
+        m_server.Get(m_route + R"(sessions/([^/]+)/loaded-packages)", [this](const httplib::Request& req, httplib::Response& res) {
+            sendAnswer(res, [&] {
+                if (!m_registry.getSession(req.matches[1])) throw CallError(404, "session not found");
+                return json{ { "packages", loadedPackages(m_registry, req.matches[1], req.is_connection_closed) } }.dump();
+            });
+        });
+    }
+
+    // Installs, answered while they run: a JSON object on each line, {"type": "output", "line": ...}, {"type":
+    // "progress", "phase": ...} and at the end {"type": "result", ...} or {"type": "error", "name": ..., "message": ...}.
+    // An empty line now and then says that it is still at work.
+    void HttpApi::mountInstalls()
+    {
+        using Install = std::function<json(const json& request, const InstallReport& report)>;
+        auto mount = [this](const std::string& path, Install install) {
+            m_server.Post(m_route + path, [this, install](const httplib::Request& req, httplib::Response& res) {
+                json request = json::parse(req.body, nullptr, false);
+                if (!request.is_object()) return sendJson(res, 400, { { "error", "invalid JSON body" } });
+                res.set_header("Cache-Control", "no-store");
+                res.set_header("X-Accel-Buffering", "no");
+                res.set_chunked_content_provider("application/x-ndjson",
+                    [this, install, request = std::move(request), gone = req.is_connection_closed](std::size_t, httplib::DataSink& sink) {
+                        // a client waits for this, however long it takes: not idle
+                        m_activity.connectionOpened();
+                        auto spoke = std::chrono::steady_clock::now();
+                        auto write = [&](const std::string& line) {
+                            spoke = std::chrono::steady_clock::now();
+                            sink.write(line.data(), line.size());
+                        };
+                        auto send = [&](json event, const char* type) {
+                            event["type"] = type;
+                            write(event.dump(-1, ' ', false, json::error_handler_t::replace) + "\n");
+                        };
+                        InstallReport report;
+                        report.output = [&](const std::string& line) { send({ { "line", line } }, "output"); };
+                        report.progress = [&](const json& progress) { send(progress, "progress"); };
+                        report.cancelled = [&] {
+                            if (std::chrono::steady_clock::now() - spoke > std::chrono::seconds(15)) write("\n");
+                            return m_registry.stopping() || gone();
+                        };
+                        try
+                        {
+                            send(install(request, report), "result");
+                        }
+                        catch (const CallError& e)
+                        {
+                            json event = { { "name", e.name }, { "message", e.what() } };
+                            if (!e.sessions.empty()) event["sessions"] = e.sessions;
+                            send(event, "error");
+                        }
+                        catch (const std::exception& e)
+                        {
+                            send({ { "name", "Error" }, { "message", e.what() } }, "error");
+                        }
+                        m_activity.connectionClosed();
+                        sink.done();
+                        return true;
+                    });
+            });
+        };
+        mount("installs/r", [this](const json& request, const InstallReport& report) { return m_rPackages.ensure(request, report); });
+        mount("installs/python", [this](const json& request, const InstallReport& report) {
+            const LibrarySessions sessions = pythonSessions(m_registry);
+            return ensurePythonPackages(&sessions, request, report);
+        });
+        mount("installs/python-environment", [this](const json& request, const InstallReport& report) {
+            const LibrarySessions sessions = pythonSessions(m_registry);
+            ensurePythonEnvironment(&sessions, request, report);
+            return json::object();
         });
     }
 

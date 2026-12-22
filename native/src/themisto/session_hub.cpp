@@ -119,6 +119,12 @@ namespace themisto
         return m_jupyter;
     }
 
+    RelayedMessage RelayedMessage::withNewContent(json content) const
+    {
+        return { m_channel, m_topic, std::make_shared<const adrastea::Message>(
+            adrastea::Message::guid_list{}, m_message->header(), m_message->parentHeader(), m_message->metadata(), std::move(content), m_message->buffers()) };
+    }
+
     SessionHub::SubscriberId SessionHub::subscribe(Subscriber subscriber)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -158,11 +164,23 @@ namespace themisto
         return m_subscribers.size();
     }
 
-    void SessionHub::expectReply(const std::string& msgId, SubscriberId id)
+    void SessionHub::expectReply(const std::string& msgId, SubscriberId id, OnReply onReply)
     {
-        if (msgId.empty() || id == 0) return;
+        if (msgId.empty() || (id == 0 && !onReply)) return;
         std::lock_guard<std::mutex> lock(m_mutex);
-        m_requests[msgId] = id;
+        m_requests[msgId] = { id, std::move(onReply) };
+    }
+
+    void SessionHub::listen(const std::string& msgId, Listener listener)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_listeners[msgId] = std::move(listener);
+    }
+
+    void SessionHub::unlisten(const std::string& msgId)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_listeners.erase(msgId);
     }
 
     void SessionHub::remember(const RelayedMessage& message)
@@ -178,9 +196,24 @@ namespace themisto
         }
     }
 
-    void SessionHub::publish(const RelayedMessage& message)
+    void SessionHub::publish(const RelayedMessage& original)
     {
-        const std::string type = message.type();
+        const std::string type = original.type();
+        const std::string parentId = original.parentId();
+        const bool isReply = original.channel() != "iopub" && type.ends_with("_reply");
+        OnReply onReply;
+        if (isReply)
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (auto request = m_requests.find(parentId); request != m_requests.end()) onReply = std::move(request->second.onReply);
+        }
+        std::optional<RelayedMessage> changed;
+        if (onReply)
+        {
+            if (auto content = onReply(original)) changed = original.withNewContent(std::move(*content));
+        }
+        const RelayedMessage& message = changed ? *changed : original;
+
         std::lock_guard<std::mutex> lock(m_mutex);
         m_lastActivity = std::chrono::system_clock::now();
         if (type == "status")
@@ -191,16 +224,23 @@ namespace themisto
         SubscriberId requester = 0;
         if (message.channel() != "iopub")
         {
-            if (auto request = m_requests.find(message.parentId()); request != m_requests.end())
+            if (auto request = m_requests.find(parentId); request != m_requests.end())
             {
-                requester = request->second;
-                if (type.ends_with("_reply")) m_requests.erase(request);
+                requester = request->second.client;
+                if (isReply) m_requests.erase(request);
             }
+        }
+
+        const auto listener = m_listeners.find(parentId);
+        if (listener != m_listeners.end())
+        {
+            listener->second.onMessage(message);
+            if (message.channel() != "iopub") return;
         }
 
         if (m_subscribers.empty())
         {
-            remember(message);
+            if (listener == m_listeners.end()) remember(message);
             return;
         }
         if (auto one = m_subscribers.find(requester); one != m_subscribers.end())
@@ -229,6 +269,10 @@ namespace themisto
         for (auto& [id, subscriber] : m_subscribers)
         {
             if (subscriber.onEvent) subscriber.onEvent(event, detail);
+        }
+        for (auto& [msgId, listener] : m_listeners)
+        {
+            listener.onEvent(event, detail);
         }
     }
 

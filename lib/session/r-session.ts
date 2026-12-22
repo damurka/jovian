@@ -1,7 +1,7 @@
 // What only an R session (Elara) can do, as `session.r`: its packages, R's help server, a Shiny app in it. Answered
-// by the kernel's own R code (hera's .jv.rpc.* in packages/hera/R, as Ark's .ps.rpc.*), through the session's RPC
-// (a user expression of a silent execution: no output, no execution count); installs by the session manager's
-// installer, in a packages session of its own.
+// by the kernel's own R code (hera's .jv.rpc.* in packages/hera/R, as Ark's .ps.rpc.*), which the supervisor asks
+// (POST /sessions/<id>/r/<method>); installs by the session manager's installer, in a packages session of the
+// supervisor's.
 import type {
     ExecutionResult, RPackageCheck, RPackageInfo, RPackageInstallResult, RPackageOptions, RPackageSearchResult,
     RPackageUpdate, ShinyAppHandle, ShinyAppOptions

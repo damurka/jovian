@@ -77,7 +77,7 @@ The API runs code and loads shared libraries from paths it is given, and 127.0.0
 - **Nothing from a web browser is accepted** (unless `--allow-origin` names the page), token or not: a request with an `Origin` header, which browsers always send and Node never does, gets **403** (WebSocket: close code **4403**). This stops a web page the user visits from reaching the API.
 - The token is random per start, or the parent's choice through `JOVIAN_SUPERVISOR_TOKEN` in Themisto's environment (not its command line, which other users can read). `--no-auth` turns the check off; it exists for tests only.
 
-Command-line options: `--kernel-exe`, `--python-kernel-exe`, `--stata-kernel-exe`, `--registration-ip`, `--idle-shutdown-minutes N` (exit, stopping every session, after N minutes with no WebSocket client connected, no request and no kernel at work), `--replay-buffer-mb`, `--max-client-buffer-mb`, `--no-auth`, and those of [the server guide](guides/server.md). None of Jovian's kernels has to be there: a missing one only fails the sessions that ask for it.
+Command-line options: `--kernel-exe`, `--python-kernel-exe`, `--stata-kernel-exe`, `--registration-ip`, `--idle-shutdown-minutes N` (exit, stopping every session, after N minutes with no WebSocket client connected, no request and no kernel at work), `--no-busy-helper` (see `busyHelper` below), `--replay-buffer-mb`, `--max-client-buffer-mb`, `--no-auth`, and those of [the server guide](guides/server.md). None of Jovian's kernels has to be there: a missing one only fails the sessions that ask for it.
 
 ### `POST /sessions` — create
 
@@ -93,6 +93,9 @@ Request body (every field optional; unset means "empty"):
 | `arkPath` | string | For `"ark"`: the ark executable (Posit's R kernel, not shipped with Jovian). R comes from `rHome` (`R_HOME`). |
 | `kernelName` | string | A kernel by name, in place of all the fields above: an installed Jupyter kernel's folder name (`python3`, `ir`), or `jovian-r`, `jovian-python`, `jovian-stata`. See `GET /kernelspecs`. |
 | `workingDirectory` | string | Directory the kernel process starts in. Must exist. |
+| `busyHelper` | boolean | Default `true`: while this R session runs a cell, a second R process answers `complete_request` and `inspect_request` ([Kernels](kernels.md#completion-inspection-is_complete)). |
+
+A session waits to start while an install replaces packages in its library or environment (see [`POST /installs/:what`](#post-installswhat)).
 
 `rHome`, `pythonHome`, `stataHome` and `arkPath` are found when left out: `$R_HOME`, `$PYTHONHOME`, `$STATA_HOME` or `$ARK_PATH`, else as `GET /runtimes/:what` finds them. What was found is remembered.
 
@@ -121,6 +124,35 @@ What is installed on the supervisor's machine, searched for at each request. `th
 - **`jupyter`** — `{"kind", "kernels":[{"name", "displayName", "language", "argv", "env", "interruptMode", "resourceDir", "usable", "problem"?}, …]}`.
 - **404** for anything else.
 
+### `GET /`
+
+`{"api": 2, …}`: the version of this API. A supervisor that gives none has version 1, without what follows here.
+
+### `GET /sessions/:id/variables`, `/table`, `/loaded-packages` and `POST /sessions/:id/r/:method`
+
+What Jovian's own kernels can say about a session. Each is asked of the kernel in turn, behind what it is running; `?timeout=` is in ms, and an answer that takes longer is interrupted.
+
+- **`/variables`** — R and Python: the variables; Stata: the dataset in memory.
+- **`/table`** — R and Python: `?name=&start=&count=`, a page of a data frame's rows. Stata: `?start=&count=&variable=&formatted=true`, a page of the data (`variable` as often as needed).
+- **`/loaded-packages`** — R: `{"packages": […]}`, or `null` while a cell runs, when it can't be told.
+- **`/r/:method`** — R: one of hera's functions (`pkg_list`, `help_url`, … in `packages/hera/R`), its arguments the body.
+
+The answers are those of `listVariables()`, `readTable()`, `session.stata` and `session.r` ([Session](api/session.md)). Errors are `{"error", "name"}`: **404** no such session, **409** the kernel has ended or is not one that can say, **422** the kernel's own error, **503** the supervisor is stopping, **504** it took too long.
+
+### `POST /installs/:what`
+
+Installs packages, as [Environments](guides/environments.md#installing-r-packages) describes; the request says what:
+
+| `:what` | Body |
+|---|---|
+| `r` | `rHome`, `libraries` (installed into the first), `name`, `minVersion`, `repos`, `update`, `optional`, `minRVersion`, `onDemandField`, `timeoutMs`, `whenInUse` |
+| `python` | `venv`, `appDir`, `requirements`, `name`, `minVersion`, `index`, `update`, `timeoutMs`, `whenInUse` |
+| `python-environment` | `python` (the interpreter to make it from), `venv` |
+
+The answer is one JSON object a line, as it happens: `{"type":"output","line"}`, `{"type":"progress","phase","done"?,"total"?,"current"?,"bytes"?}` and last `{"type":"result", …}` or `{"type":"error","name","message","sessions"?}`. Empty lines keep the connection alive. Closing the connection gives up an install that is still waiting. Names of errors to tell apart: `PackagesInUse` (`sessions`: which), `RPackagesOffline`, `PythonPackagesOffline`.
+
+`themisto --install python` and `themisto --install python-environment` do the same without a supervisor (and so without waiting for its sessions): the request on stdin, the same lines on stdout, exit code 1 for an error. For `python`, the field `python` is there the environment's own interpreter, in place of `venv`.
+
 ### `DELETE /sessions/:id` — stop
 
 Sends the kernel a `shutdown_request` with `restart: false`, waits up to ~2 s for a clean exit, then force-kills, and removes the session. **200** `{"sessionId","status":"stopped"}`; **404** if unknown. A stopped session id is gone for good.
@@ -131,7 +163,7 @@ Optional body, same shape as create. **Without a body** (or with `{}`) the sessi
 
 ### `POST /shutdown` — stop the supervisor
 
-Stops every session (as `DELETE` would) and then Themisto itself. **200** `{"status":"shutting down"}`, sent before the stopping. `SessionManager.stopAll()` uses it for a persistent supervisor.
+Stops every session (as `DELETE` would) and then Themisto itself. **200** `{"status":"shutting down"}`, sent before the stopping. `SessionManager.stopAll()` uses it.
 
 ### Kernel registration (JEP 66)
 
@@ -162,7 +194,7 @@ A Jupyter client on `/api/kernels/<id>/channels` ([server mode](guides/server.md
 |---|---|---|
 | `execute` | `id`, `code`, `options` (`silent`, `storeHistory`, `allowStdin`, `stopOnError`, `userExpressions`) | Sends `execute_request` on shell with `msg_id = id`. Other option keys (e.g. `timeout`) are ignored natively. |
 | `inputReply` | `value` | Sends `input_reply` on the stdin channel — the only thing that unblocks a pending `input()` / `readline()`. |
-| `request` | `id`, `channel` (`"shell"` \| `"control"`), `msgType`, `content` | Sends any **whitelisted** request with `msg_id = id`. |
+| `request` | `id`, `channel` (`"shell"` \| `"control"`), `msgType`, `content`, `waitForCell` | Sends any **whitelisted** request with `msg_id = id`. A `complete_request` or `inspect_request` for an R session that is running a cell is answered by its helper; what the helper doesn't know waits for the cell, or with `waitForCell: false` is answered at once, empty, with `metadata['jovian/busy']`. |
 
 `request` whitelist — anything else is refused:
 

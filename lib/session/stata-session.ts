@@ -1,6 +1,5 @@
 // What only a Stata session (Callisto) can do, as `session.stata`: the dataset in its memory, read by the kernel
-// itself (its Mata library and its plugin, native/src/callisto) and answered as a user expression of a silent
-// execution: no output, no execution count.
+// itself (its Mata library and its plugin, native/src/callisto), which the supervisor asks.
 import type { StataDataOptions, StataDataPage, StataDataset } from '../types/index.js';
 import type { Session } from './session-manager.js';
 
@@ -10,7 +9,7 @@ export class StataSession {
 
     /** The dataset in the session's memory: its frame, size, file, variables and value labels. */
     async dataset(options: { timeout?: number | undefined } = {}): Promise<StataDataset> {
-        return this.session.stataCall<StataDataset>('.callisto_dataset', '', options.timeout ?? 60_000);
+        return this.session.ask<StataDataset>('variables', {}, options.timeout ?? 60_000);
     }
 
     /**
@@ -20,11 +19,11 @@ export class StataSession {
      * display formats such as `%td` dates).
      */
     async data(options: StataDataOptions = {}): Promise<StataDataPage> {
-        const request: Record<string, unknown> = {};
-        if (options.start !== undefined) request.start = options.start;
-        if (options.count !== undefined) request.count = options.count;
-        if (options.variables !== undefined) request.variables = options.variables;
-        if (options.formatted !== undefined) request.formatted = options.formatted;
-        return this.session.stataCall<StataDataPage>('.callisto_data', JSON.stringify(request), options.timeout ?? 120_000);
+        return this.session.ask<StataDataPage>('table', {
+            start: options.start,
+            count: options.count,
+            variable: options.variables,
+            formatted: options.formatted
+        }, options.timeout ?? 120_000);
     }
 }

@@ -15,10 +15,14 @@
 #include "client_connection.hpp"
 #include "jupyter_api.hpp"
 #include "jupyterhub.hpp"
+#include "r_packages.hpp"
 #include "session_registry.hpp"
 
 namespace themisto
 {
+    // Counts up when clients can ask for more (GET / says it): 2 has the kernel calls and the installs.
+    inline constexpr int kApiVersion = 2;
+
     struct ServerOptions
     {
         std::string host = "127.0.0.1";
@@ -71,6 +75,8 @@ namespace themisto
         std::string cookie(const httplib::Request& req, const std::string& name, const std::string& value) const;
 
         void mountSessions();
+        void mountKernelCalls();
+        void mountInstalls();
         void mountWebSockets();
         void mountLogin();
         void mountHubLogin();
@@ -80,6 +86,7 @@ namespace themisto
         Activity& m_activity;
         const ServerOptions m_options;
         const std::string m_route; // m_options.base, for a route's regular expression
+        RPackages m_rPackages;
         LoginSessions m_logins;
         LoginLimiter m_limiter;
         std::unique_ptr<JupyterApi> m_jupyter;
