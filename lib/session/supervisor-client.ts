@@ -29,6 +29,7 @@ interface CreateSessionResponse {
     sessionId?: string;
     status?: string;
     error?: string;
+    options?: Partial<EngineOptions>;
 }
 
 // Pulled out as its own pure function (rather than inlined in createSession/
@@ -55,8 +56,21 @@ export function buildSessionOptionsBody(options: Partial<EngineOptions>): Record
         kernelArgv: options.kernelArgv,
         kernelEnv: options.kernelEnv,
         kernelInterruptMode: options.kernelInterruptMode,
-        workingDirectory: options.workingDirectory
+        workingDirectory: options.workingDirectory,
+        queueSize: options.queueSize
     };
+}
+
+/** What a session was given, of the options the supervisor lists: it names them all, those not given as empty. */
+export function givenOptions(listed: Partial<EngineOptions> | undefined): Partial<EngineOptions> {
+    return Object.fromEntries(Object.entries(listed ?? {}).filter(([, value]) =>
+        value !== undefined && value !== null && value !== '' && !(typeof value === 'object' && Object.keys(value).length === 0)));
+}
+
+/** `given`, with what the supervisor used (the runtime it found) where it says nothing. */
+export function withUsed(given: EngineOptions, used: Partial<EngineOptions> | undefined): EngineOptions {
+    const added = Object.entries(used ?? {}).filter(([name]) => !given[name as keyof EngineOptions]);
+    return { ...given, ...Object.fromEntries(added) };
 }
 
 /** Where a running supervisor listens, and the token its API requires. */
@@ -359,7 +373,8 @@ export class SupervisorClient {
         });
     }
 
-    async createSession(options: EngineOptions): Promise<SessionConnectionInfo> {
+    /** Creates a session; `used`: what it runs with, the runtime the supervisor found included. */
+    async createSession(options: EngineOptions): Promise<{ info: SessionConnectionInfo; used: Partial<EngineOptions> }> {
         const endpoint = await this.endpoint();
 
         // (it may take long: a session waits for an install into its library to finish)
@@ -369,7 +384,10 @@ export class SupervisorClient {
             throw new Error(this.withKernelOutput(body?.error ?? `Supervisor failed to create session (HTTP ${answer.status})`));
         }
 
-        return { sessionId: body.sessionId, httpBase: endpoint.httpBase, wsBase: endpoint.wsBase, token: endpoint.token };
+        return {
+            info: { sessionId: body.sessionId, httpBase: endpoint.httpBase, wsBase: endpoint.wsBase, token: endpoint.token },
+            used: givenOptions(body.options)
+        };
     }
 
     /** Has the supervisor install packages (`r`, `python`) or make a `python-environment`: see supervisor-http.ts. */
@@ -422,7 +440,7 @@ export class SupervisorClient {
      * for an existing notebook connection on the fly, without needing to
      * close this session and create a new one just to pick a different R.
      */
-    async restartSession(info: SessionConnectionInfo, options?: Partial<EngineOptions>): Promise<void> {
+    async restartSession(info: SessionConnectionInfo, options?: Partial<EngineOptions>): Promise<Partial<EngineOptions>> {
         const res = await fetch(`${info.httpBase}/sessions/${info.sessionId}/restart`, {
             method: 'POST',
             headers: supervisorHeaders(info.token, options ? { 'content-type': 'application/json' } : {}),
@@ -432,6 +450,7 @@ export class SupervisorClient {
         if (!res.ok || !body.sessionId) {
             throw new Error(body.error ?? `Supervisor failed to restart session ${info.sessionId} (HTTP ${res.status})`);
         }
+        return givenOptions(body.options);
     }
 
     /**

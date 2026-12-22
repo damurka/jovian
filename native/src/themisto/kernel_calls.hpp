@@ -37,6 +37,8 @@ namespace themisto
         std::function<void()> onTick = {};
         // Asked as often: true gives up.
         std::function<bool()> cancelled = {};
+        // The request's id, which its output names; made up when empty.
+        std::string id = {};
     };
 
     // Runs code in a session and gives the execute_reply's content, once its output has arrived too. The session's

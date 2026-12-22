@@ -55,7 +55,7 @@ namespace themisto
             if (!session) throw CallError(404, "session not found");
             if (session->status == SessionStatus::Crashed) throw CallError(409, "The session's kernel has ended; a restart starts a new one");
 
-            const std::string msgId = adrastea::newGuid().toString();
+            const std::string msgId = wait.id.empty() ? adrastea::newGuid().toString() : wait.id;
             auto inbox = std::make_shared<Inbox>();
             const auto hub = session->hub;
             session.reset(); // not kept from ending

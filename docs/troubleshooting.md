@@ -65,10 +65,10 @@ Messages below are quoted from the code. **First habit:** a kernel that fails to
 
 | Symptom | Cause / fix |
 |---|---|
-| `Execution timed out after 30000ms (the kernel was interrupted)` | The default `timeout` fired. The library interrupted the kernel, so it is usable again straight away. Raise the timeout (`execute(code, { timeout })`) or use `0` for none. With `interruptOnTimeout: false` the message has no parenthesis and the kernel is **still running** the code: `interrupt()` or restart it, or new work — and `complete()` / `inspect()` — queue behind it and look hung. |
+| `Execution timed out after 30000ms (the kernel was interrupted)` | The default `timeout` fired. The supervisor interrupted the kernel, so it is usable again straight away. Raise the timeout (`execute(code, { timeout })`) or use `0` for none. With `interruptOnTimeout: false` the message has no parenthesis and the kernel is **still running** the code: `interrupt()` or restart it, or new work — and `complete()` / `inspect()` — queue behind it and look hung. |
 | `complete()` / `inspect()` / `kernelInfo()` time out (10 s) | The kernel is busy: it answers requests on the thread that runs code, so they wait until the running execution ends (only `interrupt()` is answered mid-run). Usually a long or timed-out execution left running (`interruptOnTimeout: false`, or a client that gave up without interrupting). `interrupt()` it. |
 | `Queue cleared` | The session was stopped, restarted, killed or crashed while your `execute()` was queued or running. |
-| `Execution queue is full` | More than `queueSize` (100) queued calls. |
+| `Execution queue is full` | More than `queueSize` (100) queued calls, of all the session's clients together. |
 | `Execution aborted: an earlier execution failed with stopOnError` | Expected: a previous call with `stopOnError` failed (`result.aborted === true`). |
 | `This execution didn't allow interactive input (allow_stdin was false) …` | Pass `{ allowStdin: true }` and answer `'input_request'` — see [Interactive input](guides/interactive-input.md). |
 | The process crashes with `Unhandled 'error' event` | You did not attach `session.on('error', …)`. Node throws for `'error'` without a listener. |

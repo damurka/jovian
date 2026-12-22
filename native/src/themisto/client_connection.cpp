@@ -4,6 +4,8 @@
 #include <stdexcept>
 #include <thread>
 
+#include "session_asks.hpp"
+
 namespace themisto
 {
     namespace
@@ -84,6 +86,7 @@ namespace themisto
             };
             subscriber.onMessage = [this](const RelayedMessage& message) { m_outbox->push(message.native()); };
             subscriber.onEvent = [this](SessionEvent event, const std::string& detail) { onNativeEvent(event, detail); };
+            subscriber.onTold = [this](const Frame& frame) { m_outbox->push(frame); };
         }
         else
         {
@@ -95,6 +98,7 @@ namespace themisto
 
     ClientConnection::~ClientConnection()
     {
+        *m_gone = true;
         // first: once it returns, nothing calls this object any more
         if (m_hub) m_hub->unsubscribe(m_subscriber);
         m_outbox->abandon();
@@ -150,11 +154,14 @@ namespace themisto
             id = frame.value("id", "");
             if (type == "execute")
             {
-                if (!m_registry.sendExecute(m_sessionId, id, frame.value("code", ""), frame.value("options", json::object()), m_subscriber))
-                {
-                    refuse("session not found");
-                }
+                // In its turn (CellQueue): an "executed" frame says how it ended.
+                auto session = m_registry.getSession(m_sessionId);
+                const std::string problem = session && session->queue
+                    ? session->queue->add(CellQueue::Cell::read(id, frame.value("code", ""), frame.value("options", json::object()), m_subscriber))
+                    : "session not found";
+                if (!problem.empty()) refuse(problem);
             }
+            else if (type == "ask") receiveAsk(id, frame);
             else if (type == "inputReply")
             {
                 m_registry.sendInputReply(m_sessionId, frame.value("value", ""));
@@ -184,6 +191,61 @@ namespace themisto
             // as naming itself (a field of the wrong type) is answered; the
             // rest is ignored.
             if (!id.empty()) refuse("invalid " + type + " frame: " + e.what());
+        }
+    }
+
+    void ClientConnection::receiveAsk(const std::string& id, const json& frame)
+    {
+        const auto answer = [hub = m_hub, client = m_subscriber, id](const std::function<std::string()>& result) {
+            // {"type":"answer","id":...,"result":<JSON text as it is>}
+            hub->answer(client, [&] {
+                std::string text = json{ { "type", "answer" }, { "id", id } }.dump();
+                text.back() = ',';
+                return textFrame(text + "\"result\":" + result() + "}");
+            });
+        };
+        const auto fail = [hub = m_hub, client = m_subscriber, id](const std::string& error, const std::string& name) {
+            hub->answer(client, [&] {
+                return textFrame(json{ { "type", "answer" }, { "id", id }, { "error", error }, { "name", name } }.dump(-1, ' ', false, json::error_handler_t::replace));
+            });
+        };
+        try
+        {
+            Ask ask;
+            ask.sessionId = m_sessionId;
+            ask.what = frame.value("what", "");
+            ask.args = frame.value("args", json::object());
+            ask.id = id;
+            ask.client = m_subscriber;
+            if (frame.contains("timeout")) ask.timeoutMs = frame["timeout"].get<long long>();
+            ask.cancelled = [gone = m_gone] { return gone->load(); };
+            const bool atOnce = ask.what == "history";
+            auto result = prepare(m_registry, std::move(ask));
+            // The history is what has been said up to its answer, neither more nor less: read as it is given.
+            if (atOnce) return answer(result);
+            m_registry.inBackground([result = std::move(result), answer, fail] {
+                try
+                {
+                    const std::string text = result();
+                    answer([&] { return text; });
+                }
+                catch (const CallError& e)
+                {
+                    fail(e.what(), e.name);
+                }
+                catch (const std::exception& e)
+                {
+                    fail(e.what(), "Error");
+                }
+            });
+        }
+        catch (const CallError& e)
+        {
+            fail(e.what(), e.name);
+        }
+        catch (const std::exception& e)
+        {
+            fail(e.what(), "Error");
         }
     }
 

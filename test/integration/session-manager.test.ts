@@ -1312,6 +1312,7 @@ comm$send(list(second = 2))
             assert.ok(listed.some((s) => s.sessionId === sessionId), JSON.stringify(listed.map((s) => s.sessionId)));
             const again = await second.attachSession(sessionId);
             assert.ok(again.options.rHome, 'options come back from the supervisor');
+            assert.deepStrictEqual(again.getHistory().map((entry) => entry.code), ['kept <- 42'], 'and what ran before');
             const result = await again.execute('kept');
             assert.ok(result.output.some((m) => m.content?.data?.['text/plain']?.includes('42')), 'state survived');
         } finally {

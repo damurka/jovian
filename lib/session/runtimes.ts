@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { posix, win32 } from 'node:path';
-import type { EngineOptions, KernelType } from '../types/index.js';
+import type { EngineOptions } from '../types/index.js';
 import { supervisorExecutable } from './native-paths.js';
 
 // The searching is Themisto's (native/src/themisto/runtimes.hpp), the same for every client: `themisto --find <what>`
@@ -194,67 +194,6 @@ export async function discoverStataHome(): Promise<string | undefined> {
 /** The ark executable (Posit's R kernel): $ARK_PATH, else the one bundled with Positron, else ark on PATH. */
 export async function discoverArkPath(): Promise<string | undefined> {
     return process.env.ARK_PATH || ((await find('ark')).path ?? undefined);
-}
-
-// What each kernel type needs found when the caller did not give it.
-type DiscoveredField = 'rHome' | 'pythonHome' | 'stataHome' | 'arkPath';
-const NEEDS: Record<KernelType, DiscoveredField[]> = {
-    r: ['rHome'],
-    python: ['pythonHome'],
-    stata: ['stataHome'],
-    ark: ['rHome', 'arkPath'],
-    // its command comes with the request (kernelArgv, from listJupyterKernels())
-    jupyter: []
-};
-const DISCOVER: Record<DiscoveredField, () => Promise<string | undefined>> = {
-    rHome: discoverRHome,
-    pythonHome: discoverPythonHome,
-    stataHome: discoverStataHome,
-    arkPath: discoverArkPath
-};
-
-// What the real machine answered, per option, for the life of the process.
-// Only a success is kept: after a failed search the next session looks again
-// (R may have been installed in the meantime).
-const found = new Map<DiscoveredField, Promise<string | undefined>>();
-
-function discoverOnce(field: DiscoveredField): Promise<string | undefined> {
-    let search = found.get(field);
-    if (!search) {
-        search = DISCOVER[field]();
-        found.set(field, search);
-        search.then((value) => { if (!value) found.delete(field); }, () => found.delete(field));
-    }
-    return search;
-}
-
-/** Forgets what discovery found on this machine, so the next session searches again. */
-export function forgetDiscoveredRuntimes(): void {
-    found.clear();
-}
-
-/**
- * The options with rHome (R sessions), pythonHome (Python sessions),
- * stataHome (Stata sessions) or rHome + arkPath (Ark sessions) filled in when the caller left them out and the
- * runtime could be found. Anything the caller passed is kept as it is; if
- * nothing is found the field stays unset, and the kernel reports what it
- * could not find. The machine is searched once per process and the answer
- * reused. (Themisto would find them by itself too; found here, the session
- * knows which R it runs, for installing packages into it.)
- */
-export async function withDiscoveredRuntime(
-    options: EngineOptions,
-    discover: (field: DiscoveredField) => Promise<string | undefined> = discoverOnce
-): Promise<EngineOptions> {
-    // named: the supervisor finds it, and what it runs on
-    if (options.kernelName) return options;
-    const missing = (NEEDS[options.kernelType ?? 'r'] ?? []).filter((field) => !options[field]);
-    let result = options;
-    for (const field of missing) {
-        const value = await discover(field);
-        if (value) result = { ...result, [field]: value };
-    }
-    return result;
 }
 
 /**

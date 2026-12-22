@@ -224,11 +224,9 @@ export interface ExecutionResult {
  * One past execute() call's full record: the code that ran, its kernel-
  * reported execution count (if the reply included one -- a silent execution
  * never gets one), and every iopub message it produced (stream/
- * execute_result/display_data/error/status/...), in arrival order. Kept by
- * Session.getHistory() for the life of that Session object -- purely
- * in-memory, gone once the Session (or its owning process) does, same as
- * everything else client-side. See Session.getHistory()'s own doc comment
- * for why this exists and how it differs from queryKernelHistory().
+ * execute_result/display_data/error/status/...), in arrival order. See
+ * Session.getHistory() for how long it is kept and how it differs from
+ * queryKernelHistory().
  */
 export interface ExecutionHistoryEntry {
     code: string;

@@ -40,7 +40,7 @@ Without it, R's several writes per line become several messages each, about 70x 
 
 ### `execute_request` details
 
-- `stop_on_error: true` — if this request fails, requests already queued behind it on the kernel's shell socket get a reply with `status: "aborted"` instead of running. (The TypeScript `ExecutionQueue` is single-flight, so it additionally aborts *its own* queued items — see [the API reference](api/session.md).)
+- `stop_on_error: true` — if this request fails, requests already queued behind it on the kernel's shell socket get a reply with `status: "aborted"` instead of running. (Themisto sends one cell at a time, so it also aborts those that wait in [its queue](#the-queue).)
 - `user_expressions` — `{name: "expression"}`, evaluated **after** the code and **only if it succeeded**; the reply's `user_expressions` holds `{name: {status: "ok", data: {"text/plain": …}, metadata: {}}}` or `{name: {status: "error", ename, evalue, traceback: []}}` per expression. R evaluates in the global environment via `print()` capture; Python via `eval()` + `repr()`.
 - `silent: true` — no `execute_input`, no execution-count increment, no history entry.
 - Kernel replies use `status`: `ok`, `error` (with `ename`, `evalue`, `traceback`), or `aborted`.
@@ -93,6 +93,7 @@ Request body (every field optional; unset means "empty"):
 | `arkPath` | string | For `"ark"`: the ark executable (Posit's R kernel, not shipped with Jovian). R comes from `rHome` (`R_HOME`). |
 | `kernelName` | string | A kernel by name, in place of all the fields above: an installed Jupyter kernel's folder name (`python3`, `ir`), or `jovian-r`, `jovian-python`, `jovian-stata`. See `GET /kernelspecs`. |
 | `workingDirectory` | string | Directory the kernel process starts in. Must exist. |
+| `queueSize` | number | How many cells may wait to run (default 100); one more is refused. |
 | `busyHelper` | boolean | Default `true`: while this R session runs a cell, a second R process answers `complete_request` and `inspect_request` ([Kernels](kernels.md#completion-inspection-is_complete)). |
 
 A session waits to start while an install replaces packages in its library or environment (see [`POST /installs/:what`](#post-installswhat)).
@@ -128,16 +129,18 @@ What is installed on the supervisor's machine, searched for at each request. `th
 
 `{"api": 2, …}`: the version of this API. A supervisor that gives none has version 1, without what follows here.
 
-### `GET /sessions/:id/variables`, `/table`, `/loaded-packages` and `POST /sessions/:id/r/:method`
+### `GET /sessions/:id/variables`, `/table`, `/loaded-packages`, `/history` and `POST /sessions/:id/r/:method`, `/shiny`
 
-What Jovian's own kernels can say about a session. Each is asked of the kernel in turn, behind what it is running; `?timeout=` is in ms, and an answer that takes longer is interrupted.
+What a session can be asked. The kernel is asked in turn, behind the cells that wait to run; `?timeout=` is in ms, counted from its turn, and an answer that takes longer is interrupted. The same can be asked over the WebSocket, with an `ask` frame.
 
 - **`/variables`** — R and Python: the variables; Stata: the dataset in memory.
 - **`/table`** — R and Python: `?name=&start=&count=`, a page of a data frame's rows. Stata: `?start=&count=&variable=&formatted=true`, a page of the data (`variable` as often as needed).
-- **`/loaded-packages`** — R: `{"packages": […]}`, or `null` while a cell runs, when it can't be told.
+- **`/loaded-packages`** — R: `{"packages": […]}`, or `null` while a cell runs or waits, when it can't be told. Answered at once.
+- **`/history`** — any kernel: what clients ran, `[{"id", "code", "executionCount", "time", "messages", "truncated"?}, …]`, oldest first; `messages` are the `message` frames each produced. The newest 200, with up to 500 000 bytes of stream messages each (`truncated`: older ones were dropped). It is kept over a restart. Answered at once.
 - **`/r/:method`** — R: one of hera's functions (`pkg_list`, `help_url`, … in `packages/hera/R`), its arguments the body.
+- **`/shiny`** — R: starts the app in `appDir` (body: `appDir`, `host`?, `port`?, `env`?, `launchBrowser`?, `readyTimeout`?, default 10 000 ms) and answers `{"host", "port", "url"}` once it takes connections. Without `port` a free one is found, and another tried when it was taken in between. The app has the session to itself until it is interrupted.
 
-The answers are those of `listVariables()`, `readTable()`, `session.stata` and `session.r` ([Session](api/session.md)). Errors are `{"error", "name"}`: **404** no such session, **409** the kernel has ended or is not one that can say, **422** the kernel's own error, **503** the supervisor is stopping, **504** it took too long.
+The answers are those of `listVariables()`, `readTable()`, `session.stata` and `session.r` ([Session](api/session.md)). Errors are `{"error", "name"}`: **400** something is missing or wrong in the request, **404** no such session, **409** the kernel has ended or is not one that can say, **422** the kernel's own error, or the app's, **503** the supervisor is stopping, **504** it took too long.
 
 ### `POST /installs/:what`
 
@@ -159,7 +162,7 @@ Sends the kernel a `shutdown_request` with `restart: false`, waits up to ~2 s fo
 
 ### `POST /sessions/:id/restart` — restart
 
-Optional body, same shape as create. **Without a body** (or with `{}`) the session's original options are reused; **with one** it replaces them *wholesale* — unset fields become empty, they are *not* merged with the old values. (`Session.restart(options)` in `lib/` does the merge for you before sending.) The old kernel gets `shutdown_request{restart:true}`; a new kernel starts under the **same session id**; meanwhile the session stays listed, as `starting`, and its clients stay connected. **200** `{"sessionId","status":"ready"}`; **500** `{"error"}`.
+Optional body, same shape as create. **Without a body** (or with `{}`) the session's original options are reused; **with one** it replaces them *wholesale* — unset fields become empty, they are *not* merged with the old values. (`Session.restart(options)` in `lib/` does the merge for you before sending.) The old kernel gets `shutdown_request{restart:true}`; a new kernel starts under the **same session id**; meanwhile the session stays listed, as `starting`, and its clients stay connected. **200** the session object, as for create; **500** `{"error"}`.
 
 ### `POST /shutdown` — stop the supervisor
 
@@ -192,9 +195,22 @@ A Jupyter client on `/api/kernels/<id>/channels` ([server mode](guides/server.md
 
 | Frame | Fields | Effect |
 |---|---|---|
-| `execute` | `id`, `code`, `options` (`silent`, `storeHistory`, `allowStdin`, `stopOnError`, `userExpressions`) | Sends `execute_request` on shell with `msg_id = id`. Other option keys (e.g. `timeout`) are ignored natively. |
+| `execute` | `id`, `code`, `options` (`silent`, `storeHistory`, `allowStdin`, `stopOnError`, `userExpressions`, `timeout`, `interruptOnTimeout`) | Queues the code; at its turn it goes to the kernel as an `execute_request` with `msg_id = id`. Its end is an `executed` frame. See [The queue](#the-queue). |
+| `ask` | `id`, `what`, `args`, `timeout` | Asks what the HTTP routes above answer: `what` is `variables`, `table`, `loaded-packages`, `history`, `r` (`args`: `method`, `args`) or `shiny`; `args` are the route's query or body. Answered by an `answer` frame. |
 | `inputReply` | `value` | Sends `input_reply` on the stdin channel — the only thing that unblocks a pending `input()` / `readline()`. |
 | `request` | `id`, `channel` (`"shell"` \| `"control"`), `msgType`, `content`, `waitForCell` | Sends any **whitelisted** request with `msg_id = id`. A `complete_request` or `inspect_request` for an R session that is running a cell is answered by its helper; what the helper doesn't know waits for the cell, or with `waitForCell: false` is answered at once, empty, with `metadata['jovian/busy']`. |
+
+#### The queue
+
+A session has one queue for all its clients, and Themisto sends the kernel one cell at a time. (A Jupyter client's requests go straight to the kernel, which has a queue of its own.) An `ask` that needs the kernel takes its place in the same queue.
+
+- A cell has **ended** when both its `execute_reply` and its `status: idle` have come, so when all its output has. Then the client that sent it gets `executed`.
+- **`timeout`** (ms; default 0, none) counts from when the kernel starts on the cell, not from when it was sent, and stops for good at an `input_request`. When it fires, the kernel is interrupted, and the next cell waits until the interrupt was answered (at most 5 s), so that it isn't the one interrupted. With `interruptOnTimeout: false` the kernel is left alone, and the next cell waits in the kernel's own queue.
+- **`stopOnError`**: when the cell fails, the cells behind it end as `aborted`, without being run.
+- What a client sent runs also when the client has gone.
+- When the kernel ends or is restarted, the queue is emptied without an `executed` for each: `kernelExit` or `kernelRestarted` says it for all.
+
+#### Allowed requests
 
 `request` whitelist — anything else is refused:
 
@@ -211,9 +227,11 @@ A Jupyter client on `/api/kernels/<id>/channels` ([server mode](guides/server.md
 |---|---|---|
 | `ready` | `replayed`, `dropped` (only when not both zero) | Sent right after the connection opens and the session is bound. See [Several clients](#several-clients). |
 | `message` | `channel`, `topic`, `msg_type`, `parent_msg_id`, `content` | Every kernel message on iopub, shell, control or stdin. `channel` is `"iopub"` \| `"shell"` \| `"control"` \| `"stdin"`. `parent_msg_id` is the `id` of the frame that caused it, which is how replies are correlated. |
+| `executed` | `id`, `status`, `executionCount`?, `userExpressions`?, `error`? | An `execute` has ended, after everything it printed: `ok`, `error` (the code failed), `aborted`, `timeout`, or `failed` (it could not be sent to the kernel). `error` says why. Also the end of a Shiny app, with the id of the `ask` that started it. It goes to the client that sent it; when that one is gone, as a reply does. |
+| `answer` | `id`, `result` or `error` and `name` | The answer to an `ask`: what the HTTP route answers, or its error. |
 | `kernelExit` | `reason` | The kernel process died unexpectedly (`kernel process exited unexpectedly (process exited with code 0x…)`) or its heartbeat gave up. Also sent when a client, or `DELETE`, stopped the session (`the session was stopped`); the connection is then closed with code 1000. |
 | `kernelRestarted` | — | The session was restarted: a new kernel has taken the place of the old one, whose requests get no reply. The connection goes on. |
-| `requestError` | `id`, `error` | An `execute` or `request` frame could not be sent: `session not found`, `'<type>' is not an allowed request on the '<channel>' channel`, or `invalid <type> frame: …` (a field of the wrong type). No reply will follow. |
+| `requestError` | `id`, `error` | An `execute` or `request` frame was refused: `session not found`, `Execution queue is full`, `'<type>' is not an allowed request on the '<channel>' channel`, or `invalid <type> frame: …` (a field of the wrong type). No reply, and no `executed`, will follow. |
 | `log` | `level`, `message`, `data` | Handled by the TypeScript client (replayed through its logger); the native supervisor does not currently emit it. |
 
 Example — `complete_request` round trip:
@@ -229,5 +247,5 @@ Example — `complete_request` round trip:
 
 ## 4. Ordering guarantees (and their absence)
 
-- Messages on **one** ZMQ channel arrive in order. Across channels there is **no** ordering guarantee: iopub output published before an `execute_reply` can be relayed *after* it. The TypeScript `ExecutionQueue` compensates with a short (50 ms) grace wait when an `ok` reply arrives with no output collected yet.
+- Messages on **one** ZMQ channel arrive in order. Across channels there is **no** ordering guarantee: iopub output published before an `execute_reply` can be relayed *after* it. The `executed` frame is sent when both the reply and the `idle` that ends the output have come, so a client that waits for it has everything.
 - Requests are answered by the kernel's main thread, so they queue behind a running execution -- except `interrupt_request` and the requests a kernel answers while busy (Carpo: `complete_request`, `inspect_request`, `is_complete_request`; Callisto: `is_complete_request`), which get their reply during it. Each still gets its own `status` busy/idle pair, parented to it.

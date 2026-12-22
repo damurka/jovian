@@ -137,6 +137,48 @@ namespace themisto
         for (std::thread& stop : stops) stop.join();
     }
 
+    void SessionRegistry::inBackground(std::function<void()> work)
+    {
+        std::lock_guard<std::mutex> lock(m_backgroundMutex);
+        std::erase_if(m_background, [](Background& one) {
+            if (!*one.done) return false;
+            one.thread.join();
+            return true;
+        });
+        auto done = std::make_shared<std::atomic<bool>>(false);
+        std::thread thread([work = std::move(work), done]() mutable {
+            try
+            {
+                work();
+            }
+            catch (const std::exception& e)
+            {
+                std::cerr << "[themisto] " << e.what() << std::endl;
+            }
+            work = nullptr; // what it holds is let go of here, not when the thread is joined
+            *done = true;
+        });
+        m_background.push_back({ std::move(thread), std::move(done) });
+    }
+
+    std::unique_lock<std::recursive_mutex> SessionRegistry::lockSession(const std::string& id, const std::function<bool()>& giveUp)
+    {
+        // (the mutex outlives the lock: they are never erased)
+        std::unique_lock<std::recursive_mutex> lock(*getSessionOperationLock(id), std::defer_lock);
+        if (!giveUp)
+        {
+            lock.lock();
+            return lock;
+        }
+        while (!lock.try_lock())
+        {
+            if (giveUp()) return lock;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        if (giveUp()) lock.unlock();
+        return lock;
+    }
+
     std::shared_ptr<std::recursive_mutex> SessionRegistry::getSessionOperationLock(const std::string& id)
     {
         std::lock_guard<std::mutex> lock(m_sessionLocksMutex);
@@ -152,6 +194,20 @@ namespace themisto
     {
         m_stopping = true;
         m_busyHelpers.reset(); // their threads use the rest
+        for (;;) // (one may have started another)
+        {
+            std::vector<Background> running;
+            {
+                std::lock_guard<std::mutex> lock(m_backgroundMutex);
+                running.swap(m_background);
+            }
+            if (running.empty()) break;
+            for (Background& one : running) one.thread.join();
+        }
+        for (const auto& session : sessions()) // and so do theirs
+        {
+            if (session->queue) session->queue->close();
+        }
         // Safety net only, for sessions the caller never explicitly
         // stopped -- skip anything stopSession() already tore down.
         // stopChannels()/kill() aren't safe to call twice: stopChannels()
@@ -274,6 +330,32 @@ namespace themisto
         return config;
     }
 
+    Lasting SessionRegistry::newLasting(const std::string& id, const SessionOptions& options)
+    {
+        Lasting lasting;
+        lasting.hub = std::make_shared<SessionHub>(m_replayBytes);
+        if (options.role != SessionRole::User) return lasting;
+
+        CellQueue::Outside outside;
+        outside.send = [this, id](const CellQueue::Cell& cell, const std::function<bool()>& giveUp) {
+            return std::string(sendExecute(id, cell.id, cell.code, cell.options, cell.client, giveUp) ? "" : "session not found");
+        };
+        outside.interrupt = [this, id](const std::string& msgId, const std::function<bool()>& giveUp) { sendInterrupt(id, msgId, giveUp); };
+        outside.tell = [hub = std::weak_ptr<SessionHub>(lasting.hub)](SessionHub::SubscriberId client, const json& frame) {
+            if (auto h = hub.lock()) h->tell(client, frame);
+        };
+        lasting.queue = std::make_shared<CellQueue>(std::move(outside), options.queueSize);
+        lasting.history = std::make_shared<ExecutionHistory>();
+        Listener watcher;
+        watcher.onMessage = [queue = lasting.queue, history = lasting.history](const RelayedMessage& message) {
+            queue->see(message);
+            history->see(message);
+        };
+        watcher.onEvent = [queue = lasting.queue](SessionEvent event, const std::string&) { queue->onEvent(event); };
+        lasting.hub->watch(std::move(watcher));
+        return lasting;
+    }
+
     std::string SessionRegistry::createSession(SessionOptions options, std::string& error, const std::function<bool()>& cancelled)
     {
         std::string id = adrastea::newGuid().toString();
@@ -295,7 +377,8 @@ namespace themisto
             error = "the supervisor is stopping";
             return std::string();
         }
-        return createSessionWithId(id, std::move(options), error, std::make_shared<SessionHub>(m_replayBytes));
+        Lasting lasting = newLasting(id, options);
+        return createSessionWithId(id, std::move(options), error, std::move(lasting));
     }
 
     bool SessionRegistry::resolveKernelName(SessionOptions& options, std::string& error)
@@ -334,7 +417,7 @@ namespace themisto
     }
 
     std::string SessionRegistry::createSessionWithId(const std::string& id, SessionOptions options, std::string& error,
-                                                     std::shared_ptr<SessionHub> hub)
+                                                     Lasting lasting)
     {
         if (!options.kernelName.empty() && !resolveKernelName(options, error))
         {
@@ -383,7 +466,7 @@ namespace themisto
         auto session = std::make_shared<Session>();
         session->id = id;
         session->options = options;
-        session->hub = std::move(hub);
+        static_cast<Lasting&>(*session) = std::move(lasting);
 
         KernelProcessOptions procOptions;
         procOptions.kernelExePath = kernelExePath;
@@ -737,7 +820,7 @@ namespace themisto
     }
 
     bool SessionRegistry::sendExecute(const std::string& sessionId, const std::string& msgId, const std::string& code, const json& options,
-                                      SessionHub::SubscriberId client)
+                                      SessionHub::SubscriberId client, const std::function<bool()>& giveUp)
     {
         // Same per-id lock stopSession()/restartSession() hold for their
         // entire duration -- without it, this could grab a session's
@@ -750,7 +833,8 @@ namespace themisto
         // arrives mid-restart waits for the restart to finish and then
         // operates on whichever session is actually live afterward, rather
         // than risking a stale pointer to the one being replaced.
-        std::lock_guard<std::recursive_mutex> opLock(*getSessionOperationLock(sessionId));
+        const auto opLock = lockSession(sessionId, giveUp);
+        if (!opLock) return false;
 
         auto session = getSession(sessionId);
         if (!session || !session->client)
@@ -980,8 +1064,10 @@ namespace themisto
         return sendRequest(sessionId, "shell", "history_request", msgId, content, error);
     }
 
-    bool SessionRegistry::sendInterrupt(const std::string& sessionId, const std::string& msgId)
+    bool SessionRegistry::sendInterrupt(const std::string& sessionId, const std::string& msgId, const std::function<bool()>& giveUp)
     {
+        const auto opLock = lockSession(sessionId, giveUp);
+        if (!opLock) return false;
         std::string error;
         return sendRequest(sessionId, "control", "interrupt_request", msgId, json::object(), error);
     }
@@ -1110,6 +1196,7 @@ namespace themisto
         }
         // Whoever else is attached learns it now, not from its next request.
         session->hub->notify(SessionEvent::Stopped, "the session was stopped");
+        if (session->queue) session->queue->close();
 
         return true;
     }
@@ -1142,7 +1229,7 @@ namespace themisto
         stopSession(id, true);
 
         session->hub->notify(SessionEvent::KernelRestarting, "");
-        const std::string restarted = createSessionWithId(id, options, error, session->hub);
+        const std::string restarted = createSessionWithId(id, options, error, *session);
         if (restarted.empty())
         {
             {
@@ -1150,6 +1237,7 @@ namespace themisto
                 m_sessions.erase(id);
             }
             session->hub->notify(SessionEvent::Stopped, "the kernel could not be restarted: " + error);
+            if (session->queue) session->queue->close();
         }
         else session->hub->notify(SessionEvent::KernelRestarted, "");
         return restarted;

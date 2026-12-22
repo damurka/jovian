@@ -20,6 +20,7 @@
 
 #include "kernel_process.hpp"
 #include "busy_helpers.hpp"
+#include "cell_queue.hpp"
 #include "kernelspecs.hpp"
 #include "library_use.hpp"
 #include "session_hub.hpp"
@@ -90,6 +91,9 @@ namespace themisto
 
         // Directory the kernel process starts in (empty = the supervisor's own).
         std::string workingDirectory;
+
+        // How many executions can wait for the one running.
+        std::size_t queueSize = CellQueue::kDefaultSize;
     };
 
     enum class SessionStatus
@@ -118,10 +122,19 @@ namespace themisto
     // memory reporting isn't implemented for this platform.
     json sessionToJson(const Session& session);
 
+    // What of a session lasts when its kernel is restarted: its clients stay connected.
+    struct Lasting
+    {
+        std::shared_ptr<SessionHub> hub = std::make_shared<SessionHub>();
+        // What clients asked it to run, and what came of it. Not in Themisto's own sessions, which nobody is a client of.
+        std::shared_ptr<CellQueue> queue;
+        std::shared_ptr<ExecutionHistory> history;
+    };
+
     // One kernel session: the spawned kernel process plus the ZMQ client
     // connected to it. What the kernel sends is published to `hub`, which
     // every attached WebSocket client is subscribed to.
-    class Session
+    class Session : public Lasting
     {
     public:
         std::string id;
@@ -130,10 +143,6 @@ namespace themisto
         std::unique_ptr<adrastea::Context> zmqContext;
         std::unique_ptr<adrastea::ClientZmq> client;
         std::atomic<SessionStatus> status{ SessionStatus::Starting };
-
-        // Handed on to the new Session when the kernel is restarted, so its
-        // clients stay connected.
-        std::shared_ptr<SessionHub> hub = std::make_shared<SessionHub>();
 
         // The cells it is running.
         std::shared_ptr<RunningCells> cells = std::make_shared<RunningCells>();
@@ -235,7 +244,10 @@ namespace themisto
 
         // `client` (here and below): the subscriber the reply is for; 0 for everyone.
         bool sendExecute(const std::string& sessionId, const std::string& msgId, const std::string& code, const json& options,
-                         SessionHub::SubscriberId client = 0);
+                         SessionHub::SubscriberId client = 0, const std::function<bool()>& giveUp = {});
+
+        // Runs `work` on a thread of its own, which is waited for on the way out: it must end once stopping().
+        void inBackground(std::function<void()> work);
 
         // A message from a client that speaks Jupyter's own protocol, passed
         // on as it is, whatever its type. False when it can't be sent.
@@ -264,7 +276,7 @@ namespace themisto
         // A complete_request or inspect_request to the kernel itself, busy or not. False when it can't be sent.
         bool passOn(const std::string& sessionId, json header, json content, SessionHub::SubscriberId client);
 
-        bool sendInterrupt(const std::string& sessionId, const std::string& msgId);
+        bool sendInterrupt(const std::string& sessionId, const std::string& msgId, const std::function<bool()>& giveUp = {});
 
         // Sends a real Jupyter history_request on the shell channel --
         // KernelCore::historyRequest() (kernel_core.cpp) already handles it
@@ -288,7 +300,8 @@ namespace themisto
 
     private:
         std::string createSessionWithId(const std::string& id, SessionOptions options, std::string& error,
-                                        std::shared_ptr<SessionHub> hub);
+                                        Lasting lasting);
+        Lasting newLasting(const std::string& id, const SessionOptions& options);
         // Fills in what options.kernelName stands for; false (and `error`) when there is no such kernel.
         bool resolveKernelName(SessionOptions& options, std::string& error);
         // Fills in the R, Python, Stata or Ark a session needs and did not name. What isn't found stays empty: the
@@ -321,6 +334,8 @@ namespace themisto
         // mutex because restartSession() calls stopSession() on the same
         // id from the same thread while already holding this lock.
         std::shared_ptr<std::recursive_mutex> getSessionOperationLock(const std::string& id);
+        // Holds it; or doesn't, `giveUp()` having said so first (asked while it waits, and once it has it).
+        std::unique_lock<std::recursive_mutex> lockSession(const std::string& id, const std::function<bool()>& giveUp);
         void startPolling(const std::shared_ptr<Session>& session);
         // Raw pointer, deliberately not shared_ptr: the poll thread must not
         // hold a strong reference to the Session it's polling, or the
@@ -360,6 +375,14 @@ namespace themisto
         std::map<std::string, std::shared_ptr<std::recursive_mutex>> m_sessionOperationLocks;
 
         std::unique_ptr<BusyHelpers> m_busyHelpers;
+
+        struct Background
+        {
+            std::thread thread;
+            std::shared_ptr<std::atomic<bool>> done;
+        };
+        std::mutex m_backgroundMutex;
+        std::vector<Background> m_background;
     };
 }
 

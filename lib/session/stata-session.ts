@@ -9,7 +9,7 @@ export class StataSession {
 
     /** The dataset in the session's memory: its frame, size, file, variables and value labels. */
     async dataset(options: { timeout?: number | undefined } = {}): Promise<StataDataset> {
-        return this.session.ask<StataDataset>('variables', {}, options.timeout ?? 60_000);
+        return this.session.ask<StataDataset>('variables', {}, options.timeout);
     }
 
     /**
@@ -22,8 +22,8 @@ export class StataSession {
         return this.session.ask<StataDataPage>('table', {
             start: options.start,
             count: options.count,
-            variable: options.variables,
+            variables: options.variables,
             formatted: options.formatted
-        }, options.timeout ?? 120_000);
+        }, options.timeout);
     }
 }

@@ -1,5 +1,4 @@
-// The supervisor's HTTP API, for what can take long: an answer that waits behind a running cell, a session that waits
-// for an install, an install itself. With node:http, not fetch(), which gives up on an answer after five minutes.
+// The supervisor's HTTP API, for what can take long: a session that waits for an install, an install itself. With node:http, not fetch(), which gives up on an answer after five minutes.
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 
 /** Where the supervisor listens, and its access token. */
@@ -43,13 +42,6 @@ function parsed(text: string): any {
 export async function supervisorRequest(address: SupervisorAddress, method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> {
     const response = await send(address, method, path, body);
     return { status: response.statusCode ?? 0, body: parsed(await textOf(response)) };
-}
-
-/** {@link supervisorRequest}, for its answer alone: rejects with the supervisor's explanation when there is none. */
-export async function askSupervisor<T>(address: SupervisorAddress, method: string, path: string, body?: unknown): Promise<T> {
-    const answer = await supervisorRequest(address, method, path, body);
-    if (answer.status !== 200) throw new Error(problemOf(answer.status, answer.body));
-    return answer.body as T;
 }
 
 function problemOf(status: number, body: any): string {

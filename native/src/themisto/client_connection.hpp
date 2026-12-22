@@ -1,6 +1,7 @@
 #ifndef THEMISTO_CLIENT_CONNECTION_HPP
 #define THEMISTO_CLIENT_CONNECTION_HPP
 
+#include <atomic>
 #include <memory>
 #include <string>
 
@@ -35,6 +36,8 @@ namespace themisto
 
     private:
         void receiveNative(const std::string& data);
+        // {"type":"ask","id","what","args","timeout"}: answered with {"type":"answer","id","result"} or {..., "error", "name"}.
+        void receiveAsk(const std::string& id, const json& frame);
         void receiveJupyter(const std::string& data, bool binary);
         void onNativeEvent(SessionEvent event, const std::string& detail);
         void onJupyterEvent(SessionEvent event);
@@ -45,6 +48,8 @@ namespace themisto
         std::shared_ptr<Outbox> m_outbox;
         std::shared_ptr<SessionHub> m_hub;
         SessionHub::SubscriberId m_subscriber = 0;
+        // For what is still being asked of the kernel for it.
+        std::shared_ptr<std::atomic<bool>> m_gone = std::make_shared<std::atomic<bool>>(false);
     };
 }
 

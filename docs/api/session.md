@@ -21,9 +21,9 @@ const result = await session.execute('print("hi"); 1 + 1');
 
 ### `execute(code, options?): Promise<ExecutionResult>`
 
-Runs `code`. Calls are queued and sent to the kernel **one at a time** (a kernel runs one thing at a time anyway); each resolves when the kernel's `execute_reply` arrives. See [`ExecutionOptions` / `ExecutionResult`](types.md#execution). Notable options:
+Runs `code`. The supervisor queues the calls, together with those of the session's other clients, and sends them to the kernel **one at a time**; each resolves when it has ended and all its output has arrived. What is queued still runs when this process goes away (`detach()`). See [`ExecutionOptions` / `ExecutionResult`](types.md#execution). Notable options:
 
-- `timeout` — ms, default 30 000, `0` for none. When it fires, `execute()` rejects with `Execution timed out after <n>ms (the kernel was interrupted)` **and the kernel is interrupted** (so it does not keep running code nobody is waiting for, which would block everything queued behind it).
+- `timeout` — ms, default 30 000, `0` for none; it counts from when the kernel starts on the code. When it fires, `execute()` rejects with `Execution timed out after <n>ms (the kernel was interrupted)` **and the kernel is interrupted** (so it does not keep running code nobody is waiting for, which would block everything queued behind it).
 - `interruptOnTimeout: false` — on a timeout, only reject: leave the kernel running (the message then ends after `ms`, without the parenthesis). The default is `true`.
 - `allowStdin: true` — let `input()` / `readline()` ask for input; see [Interactive input](../guides/interactive-input.md).
 - `stopOnError: true` — if this execution fails, every `execute()` still **queued behind it** is skipped: it resolves with `success: false`, `aborted: true`, `status: 'aborted'`, empty `output`, and never reaches the kernel. Without it a failure does not affect the queue.
@@ -156,7 +156,7 @@ Comms the **kernel** opens arrive as the session's `'comm'` event: `session.on('
 
 | Method | Description |
 |---|---|
-| `getHistory(): ExecutionHistoryEntry[]` | This session object's own transcript: `{ code, executionCount?, time, messages, truncated? }` per `execute()`, output included. In memory, capped at the latest **200** entries; within an entry the stream (stdout/stderr) text is bounded to the newest **~500 000 characters** (older stream messages are dropped and `truncated` is `true`; results, display data and errors are kept in full). Survives `restart()`, gone with the `Session` object. It is the live array — copy it if you need a snapshot. |
+| `getHistory(): ExecutionHistoryEntry[]` | The session's transcript, kept by the supervisor: `{ code, executionCount?, time, messages, truncated? }` per `execute()` of any client, output included. This is the `Session`'s copy of it, there at once; `attachSession()` fetches what ran before. Capped at the latest **200** entries; within an entry the stream (stdout/stderr) text is bounded to the newest **~500 000 bytes** (older stream messages are dropped and `truncated` is `true`; results, display data and errors are kept in full). Survives `restart()`, gone when the session is stopped. It is the live array — copy it if you need a snapshot. |
 | `queryKernelHistory(options?)` | What the *kernel* remembers running (inputs only; lost when the kernel restarts). See [History](../guides/history.md) for the difference. |
 
 ## Status

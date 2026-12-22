@@ -1,5 +1,7 @@
 #include "session_hub.hpp"
 
+#include <algorithm>
+
 namespace themisto
 {
     using adrastea::json;
@@ -130,14 +132,13 @@ namespace themisto
         std::lock_guard<std::mutex> lock(m_mutex);
         if (subscriber.onAttached)
         {
-            subscriber.onAttached({ m_backlog.size(), m_backlogDropped });
+            const auto messages = std::count_if(m_backlog.begin(), m_backlog.end(), [](const Kept& kept) { return kept.message.has_value(); });
+            subscriber.onAttached({ static_cast<std::size_t>(messages), m_backlogDropped });
         }
-        if (subscriber.onMessage)
+        for (const Kept& kept : m_backlog)
         {
-            for (const RelayedMessage& message : m_backlog)
-            {
-                subscriber.onMessage(message);
-            }
+            if (kept.message && subscriber.onMessage) subscriber.onMessage(*kept.message);
+            if (!kept.message && subscriber.onTold) subscriber.onTold(kept.told);
         }
         m_backlog.clear();
         m_backlogBytes = 0;
@@ -183,16 +184,39 @@ namespace themisto
         m_listeners.erase(msgId);
     }
 
-    void SessionHub::remember(const RelayedMessage& message)
+    void SessionHub::tell(SubscriberId client, const json& frame)
+    {
+        const Frame text = textFrame(frame.dump(-1, ' ', false, json::error_handler_t::replace));
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (auto one = m_subscribers.find(client); one != m_subscribers.end())
+        {
+            if (one->second.onTold) one->second.onTold(text);
+            return;
+        }
+        for (auto& [id, subscriber] : m_subscribers)
+        {
+            if (subscriber.onTold) subscriber.onTold(text);
+        }
+        if (m_subscribers.empty()) remember({ std::nullopt, text });
+    }
+
+    void SessionHub::answer(SubscriberId client, const std::function<Frame()>& make)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const auto one = m_subscribers.find(client);
+        if (one != m_subscribers.end() && one->second.onTold) one->second.onTold(make());
+    }
+
+    void SessionHub::remember(Kept kept)
     {
         if (!m_hadSubscriber || m_replayBytes == 0) return;
-        m_backlogBytes += message.native().size();
-        m_backlog.push_back(message);
+        m_backlogBytes += kept.size();
+        m_backlog.push_back(std::move(kept));
         while (m_backlogBytes > m_replayBytes && !m_backlog.empty())
         {
-            m_backlogBytes -= m_backlog.front().native().size();
+            m_backlogBytes -= m_backlog.front().size();
+            if (m_backlog.front().message) ++m_backlogDropped;
             m_backlog.pop_front();
-            ++m_backlogDropped;
         }
     }
 
@@ -220,6 +244,7 @@ namespace themisto
         {
             m_executionState = message.content().value("execution_state", m_executionState);
         }
+        for (const Listener& watcher : m_watchers) watcher.onMessage(message);
 
         SubscriberId requester = 0;
         if (message.channel() != "iopub")
@@ -240,7 +265,7 @@ namespace themisto
 
         if (m_subscribers.empty())
         {
-            if (listener == m_listeners.end()) remember(message);
+            if (listener == m_listeners.end()) remember({ message, {} });
             return;
         }
         if (auto one = m_subscribers.find(requester); one != m_subscribers.end())
@@ -266,6 +291,7 @@ namespace themisto
             m_executionState = restarting ? "restarting" : "dead";
             m_requests.clear(); // the kernel that would have answered them is gone
         }
+        for (const Listener& watcher : m_watchers) watcher.onEvent(event, detail);
         for (auto& [id, subscriber] : m_subscribers)
         {
             if (subscriber.onEvent) subscriber.onEvent(event, detail);

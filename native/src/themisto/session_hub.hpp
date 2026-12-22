@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "adrastea/message.hpp"
 
@@ -88,6 +89,8 @@ namespace themisto
         std::function<void(const Attached&)> onAttached;
         std::function<void(const RelayedMessage&)> onMessage;
         std::function<void(SessionEvent, const std::string& detail)> onEvent;
+        // What Themisto itself has to say (tell()); not given: isn't told.
+        std::function<void(const Frame&)> onTold = {};
     };
 
     // Themisto itself, waiting for what comes of one request of its own. Called as a Subscriber is.
@@ -132,6 +135,15 @@ namespace themisto
         void listen(const std::string& msgId, Listener listener);
         void unlisten(const std::string& msgId);
 
+        // Something that sees every message and event before any client does. Before the first of them; it stays.
+        void watch(Listener watcher) { m_watchers.push_back(std::move(watcher)); }
+
+        // Tells a client something, in its place among what the kernel says: how an execution ended. As with a reply,
+        // when that client is gone, whoever is there is told, or the next to come.
+        void tell(SubscriberId client, const adrastea::json& frame);
+        // The same for that client alone, the frame made while nothing else can be said.
+        void answer(SubscriberId client, const std::function<Frame()>& make);
+
         void publish(const RelayedMessage& message);
         void notify(SessionEvent event, const std::string& detail);
 
@@ -140,7 +152,14 @@ namespace themisto
         std::chrono::system_clock::time_point lastActivity() const;
 
     private:
-        void remember(const RelayedMessage& message);
+        // Kept for the next client: a message, or something it is told.
+        struct Kept
+        {
+            std::optional<RelayedMessage> message;
+            Frame told;
+            std::size_t size() const { return message ? message->native().size() : told.size(); }
+        };
+        void remember(Kept kept);
 
         mutable std::mutex m_mutex;
         std::map<SubscriberId, Subscriber> m_subscribers;
@@ -152,13 +171,14 @@ namespace themisto
         };
         std::unordered_map<std::string, Request> m_requests;
         std::unordered_map<std::string, Listener> m_listeners;
+        std::vector<Listener> m_watchers;
 
         // Only once a client has been: nothing before the first is missed by anyone.
         bool m_hadSubscriber = false;
         std::size_t m_replayBytes;
         std::size_t m_backlogBytes = 0;
         std::size_t m_backlogDropped = 0;
-        std::deque<RelayedMessage> m_backlog;
+        std::deque<Kept> m_backlog;
         // Set while the kernel is dead, for a client that attaches after it died.
         bool m_exited = false;
         std::string m_exitReason;

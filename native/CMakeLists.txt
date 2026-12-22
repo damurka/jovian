@@ -157,6 +157,10 @@ set(THEMISTO_SOURCES
     ${JOVIAN_SOURCE_DIR}/themisto/library_use.hpp
     ${JOVIAN_SOURCE_DIR}/themisto/kernel_calls.cpp
     ${JOVIAN_SOURCE_DIR}/themisto/kernel_calls.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/cell_queue.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/cell_queue.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/session_asks.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/session_asks.hpp
     ${JOVIAN_SOURCE_DIR}/themisto/busy_helpers.cpp
     ${JOVIAN_SOURCE_DIR}/themisto/busy_helpers.hpp
     ${JOVIAN_SOURCE_DIR}/themisto/installs.cpp

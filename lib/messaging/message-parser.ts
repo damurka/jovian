@@ -1,6 +1,7 @@
 import type { JupyterMessage, MessageChannel, MessageTopic } from '../types/messages.js';
 
-interface RawEnvelope {
+/** A message as the supervisor sends it (docs/protocol.md). */
+export interface RawEnvelope {
     channel: MessageChannel;
     topic: string;
     msg_type: string;
@@ -16,7 +17,10 @@ export class MessageParser {
         } catch (error) {
             throw new Error(`Failed to parse message envelope: ${error}`);
         }
+        return MessageParser.from(envelope, raw);
+    }
 
+    static from(envelope: RawEnvelope, raw: string): JupyterMessage {
         if (!envelope || typeof envelope.msg_type !== 'string') {
             throw new Error(`Invalid message format: ${raw}`);
         }

@@ -60,7 +60,7 @@ The kernel binaries are looked up in this order: `$JOVIAN_NATIVE_DIR`; the insta
 | Situation | What you get |
 |---|---|
 | R/Python code raises an error | `execute()` **resolves** with `success: false`, the `error` message, and the `error` iopub message in `output` (with `ename`, `evalue`, `traceback`). It does not reject. |
-| `execute()` exceeds its `timeout` (default **30 000 ms**; `0` = none) | Rejects with `Execution timed out after <n>ms`. The kernel is *not* interrupted — call `interrupt()` yourself if you want the code to stop. |
+| `execute()` exceeds its `timeout` (default **30 000 ms**; `0` = none) | Rejects with `Execution timed out after <n>ms (the kernel was interrupted)`; with `interruptOnTimeout: false` the kernel goes on, and the parenthesis is left out. |
 | A kernel waits for `input()` / `readline()` | The execution's timeout is cleared while it waits, so a slow human cannot trip it. |
 | Session stopped, restarted, killed or crashed while an `execute()` is queued or running | Rejects with `Queue cleared`. |
 | Another client restarts the kernel | What was running or queued rejects with `The kernel was restarted by another client`, `'restarted'` is emitted, and the session goes on with the new kernel. |

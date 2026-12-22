@@ -3,6 +3,7 @@
 #include "access.hpp"
 #include "kernel_calls.hpp"
 #include "python_packages.hpp"
+#include "session_asks.hpp"
 
 #include <chrono>
 #include <stdexcept>
@@ -49,6 +50,7 @@ namespace themisto
             }
             options.workingDirectory = body.value("workingDirectory", "");
             options.busyHelper = body.value("busyHelper", true);
+            options.queueSize = body.value("queueSize", options.queueSize);
             return options;
         }
 
@@ -75,14 +77,16 @@ namespace themisto
             }
         }
 
-        // How long to wait for the kernel: `timeout` in the query (ms), and no longer than the client is there.
-        KernelWait waitFor(const httplib::Request& req, long long timeoutMs)
+        // `timeout` in the query (ms); and no longer than the client is there.
+        Ask askOf(const httplib::Request& req, std::string what, json args = json::object())
         {
-            if (req.has_param("timeout")) timeoutMs = std::stoll(req.get_param_value("timeout"));
-            KernelWait wait;
-            wait.timeout = std::chrono::milliseconds(timeoutMs);
-            wait.cancelled = req.is_connection_closed;
-            return wait;
+            Ask ask;
+            ask.sessionId = req.matches[1];
+            ask.what = std::move(what);
+            ask.args = std::move(args);
+            if (req.has_param("timeout")) ask.timeoutMs = std::stoll(req.get_param_value("timeout"));
+            ask.cancelled = req.is_connection_closed;
+            return ask;
         }
     }
 
@@ -509,50 +513,47 @@ namespace themisto
                 sendJson(res, 500, { { "error", error } });
                 return;
             }
-            sendJson(res, 200, { { "sessionId", id }, { "status", "ready" } });
+            auto session = m_registry.getSession(id);
+            sendJson(res, 200, session ? sessionToJson(*session) : json{ { "sessionId", id }, { "status", "ready" } });
         });
     }
 
     // What Themisto asks a session's kernel itself: its variables, its tables, what only an R session can do.
     void HttpApi::mountKernelCalls()
     {
-        m_server.Get(m_route + R"(sessions/([^/]+)/variables)", [this](const httplib::Request& req, httplib::Response& res) {
-            sendAnswer(res, [&] { return listVariables(m_registry, req.matches[1], waitFor(req, 60'000)); });
-        });
+        // In its turn among what the clients run there (session_asks.hpp).
+        for (const char* what : { "variables", "loaded-packages", "history" })
+        {
+            m_server.Get(m_route + "sessions/([^/]+)/" + what, [this, what](const httplib::Request& req, httplib::Response& res) {
+                sendAnswer(res, [&] { return prepare(m_registry, askOf(req, what))(); });
+            });
+        }
 
         m_server.Get(m_route + R"(sessions/([^/]+)/table)", [this](const httplib::Request& req, httplib::Response& res) {
             sendAnswer(res, [&] {
-                auto session = m_registry.getSession(req.matches[1]);
-                if (!session) throw CallError(404, "session not found");
-                const bool stata = session->options.kernelType == "stata";
-                session.reset();
-                json request = json::object();
-                if (!stata) request = { { "name", req.get_param_value("name") }, { "start", 1 }, { "count", 100 } };
+                json args = json::object();
+                if (req.has_param("name")) args["name"] = req.get_param_value("name");
                 for (const char* number : { "start", "count" })
                 {
-                    if (req.has_param(number)) request[number] = std::stoll(req.get_param_value(number));
+                    if (req.has_param(number)) args[number] = std::stoll(req.get_param_value(number));
                 }
-                if (stata)
-                {
-                    for (std::size_t i = 0; i < req.get_param_value_count("variable"); ++i) request["variables"].push_back(req.get_param_value("variable", i));
-                    if (req.has_param("formatted")) request["formatted"] = req.get_param_value("formatted") == "true";
-                }
-                return readTable(m_registry, req.matches[1], request, waitFor(req, 120'000));
+                for (std::size_t i = 0; i < req.get_param_value_count("variable"); ++i) args["variables"].push_back(req.get_param_value("variable", i));
+                if (req.has_param("formatted")) args["formatted"] = req.get_param_value("formatted") == "true";
+                return prepare(m_registry, askOf(req, "table", std::move(args)))();
             });
         });
 
         // A method of hera's, the body being its arguments: var_list, pkg_list, is_installed, help_url, ...
         m_server.Post(m_route + R"(sessions/([^/]+)/r/([a-z_]+))", [this](const httplib::Request& req, httplib::Response& res) {
             sendAnswer(res, [&] {
-                return callR(m_registry, req.matches[1], req.matches[2], req.body.empty() ? json::object() : json::parse(req.body), waitFor(req, 120'000));
+                const json args = req.body.empty() ? json::object() : json::parse(req.body);
+                return prepare(m_registry, askOf(req, "r", { { "method", req.matches[2].str() }, { "args", args } }))();
             });
         });
 
-        m_server.Get(m_route + R"(sessions/([^/]+)/loaded-packages)", [this](const httplib::Request& req, httplib::Response& res) {
-            sendAnswer(res, [&] {
-                if (!m_registry.getSession(req.matches[1])) throw CallError(404, "session not found");
-                return json{ { "packages", loadedPackages(m_registry, req.matches[1], req.is_connection_closed) } }.dump();
-            });
+        // A Shiny app from a directory: answered once it takes connections. The session is busy with it from then on.
+        m_server.Post(m_route + R"(sessions/([^/]+)/shiny)", [this](const httplib::Request& req, httplib::Response& res) {
+            sendAnswer(res, [&] { return prepare(m_registry, askOf(req, "shiny", json::parse(req.body)))(); });
         });
     }
 

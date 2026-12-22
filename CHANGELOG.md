@@ -8,11 +8,15 @@ Versions come from tags (`docs/releasing.md`); the newest is first.
 - **Several clients can share a kernel.** Everyone connected to a session sees its output; a reply goes to whoever asked. Output while nobody is connected is kept (up to 64 MB) and given to the next client, where it used to be lost. A restart or stop by one client is told to the others: `Session` emits `'restarted'` or `'exit'`.
 - **Kernels by name:** `createSession({ kernelName: 'python3' })` starts any installed Jupyter kernel; the supervisor finds and reads its `kernel.json`. Elara is optional: the supervisor starts without it.
 - **Themisto finds R, Python and Stata itself**, so a client in any language can leave out `rHome`, `pythonHome`, `stataHome` or `arkPath`, or ask what is installed: `GET /runtimes/r`, or `themisto --find r`. `listRInstallations()`, `findRuntime()` and the others are as before, and now ask Themisto, so they need its executable to be there. `jovian-r`, `jovian-python` and `jovian-stata` are offered by the same search.
-- **The supervisor does what the library did**, so a client in any language has it: variables, tables and Stata's data, `session.r`'s calls, completion and help while R is busy, and installing R and Python packages ([Protocol](docs/protocol.md)). In JavaScript every function is called as before. What differs:
+- **The supervisor does what the library did**, so a client in any language has it: the queue of what is to run, with timeouts and interrupts, the history of what ran, variables, tables and Stata's data, `session.r`'s calls, starting Shiny apps, completion and help while R is busy, and installing R and Python packages ([Protocol](docs/protocol.md)). [A wrapper in another language](docs/guides/writing-a-wrapper.md) says what is left for one to do; there is a small one in Python. In JavaScript every function is called as before. What differs:
   - An install waits for every session of the supervisor that uses the packages, also one that another process started, not only for the manager's own.
   - R and pip run with the environment variables the supervisor was started with, not the ones `process.env` has at the time of the install.
   - `ensurePythonEnvironment()` and `ensurePythonPackages()` by themselves now need Themisto's executable.
   - `Session.request('complete_request')` and `'inspect_request'` get the helper's answer too while R is busy.
+  - A session's clients share one queue, so `queueSize` counts what all of them wait for.
+  - A `timeout` counts from when the kernel starts on the code, not from when it was sent to the kernel.
+  - What a client had queued still runs when it goes away (`detach()`, or its process ends); it used to be lost.
+  - `getHistory()` also has what other clients ran, and after `attachSession()` what ran before. Its limit is 500 000 bytes of stream messages for each execution, not characters.
   - `stopAll()` asks the supervisor to shut down, and kills it only if that takes more than 5 seconds.
   - A persistent supervisor left running by an older version is replaced once it has no sessions; until then, what only a newer one can do fails and says so.
 - A Python installation in a folder itself named `python` (`/opt/python`) is recognised when it is `$PYTHONHOME` or chosen.

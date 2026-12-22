@@ -70,6 +70,10 @@ add_library(themisto_core STATIC
     ${JOVIAN_SOURCE_DIR}/themisto/library_use.hpp
     ${JOVIAN_SOURCE_DIR}/themisto/kernel_calls.cpp
     ${JOVIAN_SOURCE_DIR}/themisto/kernel_calls.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/cell_queue.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/cell_queue.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/session_asks.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/session_asks.hpp
     ${JOVIAN_SOURCE_DIR}/themisto/busy_helpers.cpp
     ${JOVIAN_SOURCE_DIR}/themisto/busy_helpers.hpp
     ${JOVIAN_SOURCE_DIR}/themisto/installs.cpp
@@ -129,6 +133,12 @@ target_compile_features(server_test PRIVATE cxx_std_23)
 target_include_directories(server_test PRIVATE ${JOVIAN_INCLUDE_DIR} ${JOVIAN_SOURCE_DIR})
 target_link_libraries(server_test PRIVATE themisto_core GTest::gtest_main)
 add_test(NAME ServerTest COMMAND server_test)
+
+add_executable(cell_queue_test themisto/cell_queue_test.cpp)
+target_compile_features(cell_queue_test PRIVATE cxx_std_23)
+target_include_directories(cell_queue_test PRIVATE ${JOVIAN_INCLUDE_DIR} ${JOVIAN_SOURCE_DIR})
+target_link_libraries(cell_queue_test PRIVATE themisto_core GTest::gtest_main)
+add_test(NAME CellQueueTest COMMAND cell_queue_test)
 
 add_executable(runtimes_test themisto/runtimes_test.cpp)
 target_compile_features(runtimes_test PRIVATE cxx_std_23)
