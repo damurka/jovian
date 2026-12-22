@@ -1272,6 +1272,28 @@ comm$send(list(second = 2))
         }
     });
 
+    await t.test('an execute the supervisor cannot send rejects at once, instead of waiting for a reply', async () => {
+        const manager = new SessionManager({ busyHelper: false });
+        const session = await manager.createSession({ rHome: discoverRHome() });
+        const withDeadline = (promise: Promise<unknown>) => Promise.race([
+            promise,
+            new Promise((_, reject) => setTimeout(() => reject(new Error('no answer within 5 s')), 5000).unref())
+        ]);
+        try {
+            // An option of the wrong type: refused, and the session goes on.
+            await assert.rejects(withDeadline(session.execute('1', { timeout: 0, storeHistory: 'yes' as any })), /invalid execute frame/);
+            assert.strictEqual((await session.execute('1 + 1')).success, true);
+
+            // Stopped by another client: this one is told, and what it asks for next is refused at once.
+            const { httpBase, token, sessionId } = (session as any).info;
+            const res = await fetch(`${httpBase}/sessions/${sessionId}`, { method: 'DELETE', headers: { authorization: `Bearer ${token}` } });
+            assert.strictEqual(res.status, 200);
+            await assert.rejects(withDeadline(session.execute('1', { timeout: 0 })), /session not found|kernel has ended/);
+        } finally {
+            await manager.stopAll();
+        }
+    });
+
     await t.test('persistent: a session outlives its SessionManager and another one reattaches to it', async () => {
         const dir = mkdtempSync(join(tmpdir(), 'jovian-persist-'));
         const stateFile = join(dir, 'supervisor.json');

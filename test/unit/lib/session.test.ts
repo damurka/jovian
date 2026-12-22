@@ -530,6 +530,27 @@ test('Session', async (t) => {
         });
     });
 
+    await t.test('execute() rejects at once on a supervisor requestError, and the next cell is sent', { timeout: 5000 }, async () => {
+        await withFakeWebSocket(async () => {
+            const { session, ws } = await readySession();
+            const events: unknown[] = [];
+            session.on('requestError', (e) => events.push(e));
+
+            const refused = session.execute('1', { timeout: 0 });
+            const next = session.execute('2', { timeout: 0 });
+            next.catch(() => { /* rejected when the session is stopped below */ });
+            await flushMicrotasks();
+            assert.strictEqual(ws.sentFrames('execute').length, 1);
+
+            ws.receive({ type: 'requestError', id: ws.lastSentId('execute'), error: 'session not found' });
+            await assert.rejects(refused, /session not found/);
+            assert.strictEqual(events.length, 0, 'the caller was told; it is not a fire-and-forget request');
+            assert.strictEqual(ws.sentFrames('execute').length, 2);
+
+            await session.stop();
+        });
+    });
+
     await t.test('in-flight requests reject when the kernel exits or the session stops', async () => {
         await withFakeWebSocket(async () => {
             const { session, ws } = await readySession();

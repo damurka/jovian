@@ -295,6 +295,20 @@ export class ExecutionQueue {
         }
     }
 
+    /**
+     * Rejects the execution in flight under `msgId`, which the supervisor could not send to the kernel (no reply will
+     * come), and sends the next one. False when no such execution is in flight.
+     */
+    fail(msgId: string, error: Error): boolean {
+        const pending = this.pending.get(msgId);
+        if (!pending) {
+            return false;
+        }
+        pending.reject(error);
+        this.processNext();
+        return true;
+    }
+
     // stopOnError: an execution that failed takes everything still waiting
     // behind it down with it, unrun -- the client-side half of Jupyter's
     // stop_on_error (the kernel does the same to requests already queued on
@@ -318,13 +332,13 @@ export class ExecutionQueue {
         }
     }
 
-    clear(): void {
+    clear(reason = 'Queue cleared'): void {
         if (this.queue.length > 0 || this.pending.size > 0) {
             this.logger?.warn(`Clearing execution queue (${this.queue.length} queued, ${this.pending.size} in flight)`);
         }
 
         this.queue.forEach(item => {
-            item.reject(new Error('Queue cleared'));
+            item.reject(new Error(reason));
         });
         this.queue = [];
         this.executing = false;
@@ -332,7 +346,7 @@ export class ExecutionQueue {
         // Reject in-flight executions too, so callers never end up with a
         // promise that silently hangs forever (or rejects long after the
         // caller stopped caring, once its timeout eventually fires).
-        this.pending.forEach(pending => pending.reject(new Error('Queue cleared')));
+        this.pending.forEach(pending => pending.reject(new Error(reason)));
     }
 
     get size(): number {

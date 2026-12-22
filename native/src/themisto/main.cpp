@@ -21,14 +21,21 @@
 #include <iostream>
 #include <csignal>
 #include <map>
+#include <sstream>
+#include <stdexcept>
 #include <string>
+#include <thread>
+#include <tuple>
 #include <unordered_map>
+#include <vector>
 
 #include "adrastea/json.hpp"
 
 #include "access.hpp"
 #include "activity.hpp"
+#include "auth.hpp"
 #include "http_api.hpp"
+#include "jupyterhub.hpp"
 #include "session_registry.hpp"
 #include "ws_relay.hpp"
 
@@ -42,12 +49,17 @@ namespace
 {
     std::unordered_map<std::string, std::string> parseArgs(int argc, char* argv[])
     {
-        // "--name value", or "--name" alone (a switch, value "").
+        // "--name value", "--name=value", or "--name" alone (a switch, value "").
         std::unordered_map<std::string, std::string> args;
         for (int i = 1; i < argc; ++i)
         {
             std::string flag = argv[i];
             if (flag.rfind("--", 0) != 0) continue;
+            if (std::size_t equals = flag.find('='); equals != std::string::npos)
+            {
+                args[flag.substr(2, equals - 2)] = flag.substr(equals + 1);
+                continue;
+            }
             bool hasValue = i + 1 < argc && std::string(argv[i + 1]).rfind("--", 0) != 0;
             args[flag.substr(2)] = hasValue ? argv[++i] : "";
         }
@@ -74,6 +86,95 @@ namespace
     }
 }
 
+namespace
+{
+    bool isLoopback(const std::string& host)
+    {
+        return host == "localhost" || host == "::1" || host.starts_with("127.");
+    }
+
+    std::vector<std::string> splitList(const std::string& text)
+    {
+        std::vector<std::string> parts;
+        std::stringstream stream(text);
+        for (std::string part; std::getline(stream, part, ',');)
+        {
+            if (!part.empty()) parts.push_back(part);
+        }
+        return parts;
+    }
+
+    // What the command line and the environment say about who may connect, from
+    // where. Throws, saying what is wrong, rather than start a supervisor more
+    // open than was meant: whoever gets in can run any code as this user.
+    themisto::ServerOptions serverOptions(std::unordered_map<std::string, std::string>& args, const std::string& token)
+    {
+        themisto::ServerOptions options;
+        if (args.count("host")) options.host = args["host"];
+        if (args.count("port")) options.port = std::stoi(args["port"]);
+        if (args.count("base-url")) options.base = args["base-url"];
+        std::vector<std::string> origins = args.count("allow-origin") ? splitList(args["allow-origin"]) : std::vector<std::string>();
+        if (args.count("max-client-buffer-mb")) options.maxQueuedBytes = std::stoul(args["max-client-buffer-mb"]) << 20;
+
+        const bool noAuth = args.count("no-auth") > 0;
+        const char* passwordHash = std::getenv("THEMISTO_PASSWORD_HASH");
+        if (args.count("jupyterhub"))
+        {
+            if (noAuth) throw std::invalid_argument("--no-auth can't be used with --jupyterhub");
+            options.hub = std::make_shared<themisto::JupyterHub>(themisto::JupyterHub::settingsFromEnvironment());
+            const auto& hub = options.hub->settings();
+            options.authenticators.push_back(options.hub);
+            options.base = themisto::percentDecode(hub.servicePrefix);
+            origins.push_back("self");
+            // where the hub's proxy will look for this server: "http://<ip>:<port>/..."
+            if (hub.serviceUrl.starts_with("http://"))
+            {
+                const std::string address = hub.serviceUrl.substr(7, hub.serviceUrl.find('/', 7) - 7);
+                const std::size_t colon = address.rfind(':');
+                if (!args.count("host")) options.host = address.substr(0, colon).empty() ? "0.0.0.0" : address.substr(0, colon);
+                if (!args.count("port") && colon != std::string::npos) options.port = std::stoi(address.substr(colon + 1));
+            }
+        }
+        else if (!noAuth)
+        {
+            options.authenticators.push_back(std::make_shared<themisto::TokenAuthenticator>(token));
+            if (passwordHash && *passwordHash)
+            {
+                options.authenticators.push_back(std::make_shared<themisto::PasswordAuthenticator>(passwordHash));
+                origins.push_back("self"); // a password is for the login page
+            }
+        }
+        options.origins = themisto::OriginPolicy(std::move(origins));
+
+        if (!options.base.starts_with('/')) options.base = "/" + options.base;
+        if (!options.base.ends_with('/')) options.base += '/';
+
+        if (args.count("jupyter") || args.count("root-dir") || options.hub)
+        {
+            options.jupyterRoot = args.count("root-dir") ? args["root-dir"] : std::filesystem::current_path().string();
+            if (!std::filesystem::is_directory(*options.jupyterRoot)) throw std::invalid_argument("--root-dir is not a folder: " + *options.jupyterRoot);
+        }
+        for (const char* name : { "host", "port", "base-url" }) options.webSockets = options.webSockets || args.count(name);
+        options.webSockets = options.webSockets || options.jupyterRoot || options.origins.any();
+
+        if (noAuth && (!isLoopback(options.host) || options.origins.any() || options.jupyterRoot))
+        {
+            throw std::invalid_argument("--no-auth is for tests on this machine only: not with --host, --allow-origin or --jupyter");
+        }
+        if (!isLoopback(options.host) && !options.hub)
+        {
+            if (!args.count("insecure-http"))
+            {
+                throw std::invalid_argument("--host " + options.host + " would send the token, and everything else, unencrypted over the network. "
+                    "Put a proxy that does HTTPS in front of Themisto on 127.0.0.1 instead, or, when the network itself is private "
+                    "(a container's, a VPN), say so with --insecure-http");
+            }
+            if (token.size() < 16) throw std::invalid_argument("JOVIAN_SUPERVISOR_TOKEN is too short to be reached from the network: use 16 characters or more");
+        }
+        return options;
+    }
+}
+
 int main(int argc, char* argv[])
 {
 #ifndef _WIN32
@@ -84,6 +185,22 @@ int main(int argc, char* argv[])
 #endif
     auto args = parseArgs(argc, argv);
 
+    // Prints what THEMISTO_PASSWORD_HASH takes, for the password on stdin (not
+    // an argument, which other users of the machine can read).
+    if (args.count("hash-password"))
+    {
+        std::string password;
+        std::getline(std::cin, password);
+        if (!password.empty() && password.back() == '\r') password.pop_back();
+        if (password.empty())
+        {
+            std::cerr << "[themisto] FATAL: no password on stdin" << std::endl;
+            return 1;
+        }
+        std::cout << themisto::hashPassword(password) << std::endl;
+        return 0;
+    }
+
     std::string kernelExePath = args.count("kernel-exe") ? args["kernel-exe"] : siblingExePath(argv[0], "elara");
     std::string pythonKernelExePath = args.count("python-kernel-exe") ? args["python-kernel-exe"]
                                                                        : siblingExePath(argv[0], "carpo");
@@ -91,42 +208,28 @@ int main(int argc, char* argv[])
                                                                      : siblingExePath(argv[0], "callisto");
     std::string registrationIp = args.count("registration-ip") ? args["registration-ip"] : "127.0.0.1";
 
-    if (!std::filesystem::exists(kernelExePath))
+    // None of Jovian's own kernels has to be there: a session of a missing one
+    // fails with a clear error (SessionRegistry::createSessionWithId()), and
+    // everything else -- the others, Ark, any installed Jupyter kernel -- works.
+    std::map<std::string, std::string> kernelExePaths;
+    for (const auto& [type, language, path] : { std::tuple{ "r", "R", kernelExePath },
+                                                std::tuple{ "python", "Python", pythonKernelExePath },
+                                                std::tuple{ "stata", "Stata", stataKernelExePath } })
     {
-        std::cerr << "[themisto] FATAL: kernel executable not found at " << kernelExePath
-                  << " (pass --kernel-exe to override)" << std::endl;
-        return 1;
+        if (std::filesystem::exists(path))
+        {
+            kernelExePaths[type] = path;
+        }
+        else
+        {
+            std::cerr << "[themisto] NOTE: no " << language << " kernel executable found at " << path
+                      << " -- sessions with kernelType '" << type << "' will fail to create." << std::endl;
+        }
     }
 
-    // Unlike elara, carpo is optional (JOVIAN_BUILD_CARPO can be turned OFF, see
-    // native/CMakeLists.txt) -- its absence doesn't stop this supervisor
-    // from starting, it just means createSession() for kernelType "python"
-    // fails with a clear error (SessionRegistry::createSessionWithId())
-    // instead of every session, R included, being blocked on it.
-    std::map<std::string, std::string> kernelExePaths = { { "r", kernelExePath } };
-    if (std::filesystem::exists(pythonKernelExePath))
-    {
-        kernelExePaths["python"] = pythonKernelExePath;
-    }
-    else
-    {
-        std::cerr << "[themisto] NOTE: no Python kernel executable found at " << pythonKernelExePath
-                  << " -- sessions with kernelType 'python' will fail to create until one is built "
-                     "(JOVIAN_BUILD_CARPO) or --python-kernel-exe is passed." << std::endl;
-    }
-    // Optional in the same way as carpo.
-    if (std::filesystem::exists(stataKernelExePath))
-    {
-        kernelExePaths["stata"] = stataKernelExePath;
-    }
-    else
-    {
-        std::cerr << "[themisto] NOTE: no Stata kernel executable found at " << stataKernelExePath
-                  << " -- sessions with kernelType 'stata' will fail to create until one is built "
-                     "(JOVIAN_BUILD_CALLISTO) or --stata-kernel-exe is passed." << std::endl;
-    }
-
-    themisto::SessionRegistry registry(kernelExePaths, registrationIp);
+    themisto::SessionRegistry registry(kernelExePaths, registrationIp,
+        // --replay-buffer-mb N: how much output is kept for a session nobody is attached to
+        args.count("replay-buffer-mb") ? std::stoul(args["replay-buffer-mb"]) << 20 : themisto::SessionHub::kDefaultReplayBytes);
     registry.startRegistrationListener();
 
     // The token every client request must carry (access.hpp). The parent
@@ -142,13 +245,30 @@ int main(int argc, char* argv[])
     }
 
     // --idle-shutdown-minutes N: exit (stopping every session) once no client
-    // has been connected, or made a request, for N minutes. For a supervisor
+    // has been connected, or made a request, for N minutes and no kernel is
+    // at work. For a supervisor
     // left running so a client can reconnect (a persistent SessionManager).
     long idleShutdownMinutes = args.count("idle-shutdown-minutes") ? std::stol(args["idle-shutdown-minutes"]) : 0;
 
     themisto::Activity activity;
 
-    themisto::HttpApi httpApi(registry, token, activity);
+    themisto::ServerOptions options;
+    try
+    {
+        options = serverOptions(args, token);
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << "[themisto] FATAL: " << e.what() << std::endl;
+        return 1;
+    }
+    const auto hub = options.hub;
+    const bool oneServer = options.webSockets;
+    const std::string host = options.host;
+    const std::string base = options.base;
+    const std::size_t maxQueuedBytes = options.maxQueuedBytes;
+
+    themisto::HttpApi httpApi(registry, activity, std::move(options));
     std::mutex shutdownMutex;
     std::condition_variable shutdownCv;
     bool shutdownRequested = false;
@@ -159,18 +279,32 @@ int main(int argc, char* argv[])
         }
         shutdownCv.notify_all();
     });
-    int httpPort = httpApi.start();
+    int httpPort = 0;
+    try
+    {
+        httpPort = httpApi.start();
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << "[themisto] FATAL: " << e.what() << std::endl;
+        return 1;
+    }
 
-    themisto::WsRelay wsRelay(registry, token, activity);
-    int wsPort = wsRelay.start();
+    // Opened to other clients, everything is on the one HTTP port, behind the
+    // same checks; the relay on a port of its own is the locked-down local
+    // supervisor's.
+    themisto::WsRelay wsRelay(registry, token, activity, maxQueuedBytes);
+    const int wsPort = oneServer ? httpPort : wsRelay.start();
 
     adrastea::json ready = {
         { "type", "supervisorReady" },
         { "httpPort", httpPort },
         { "wsPort", wsPort },
-        { "token", token },
+        // with JupyterHub, only the hub's tokens count
+        { "token", hub ? "" : token },
         { "pid", currentProcessId() }
     };
+    if (oneServer) ready["url"] = "http://" + host + ":" + std::to_string(httpPort) + base;
     std::cout << ready.dump() << std::endl;
     std::cout.flush();
 
@@ -179,12 +313,24 @@ int main(int argc, char* argv[])
     // lib/session/supervisor-client.ts owns this process).
     {
         std::unique_lock<std::mutex> lock(shutdownMutex);
+        auto nextReport = std::chrono::steady_clock::now();
         for (;;)
         {
             shutdownCv.wait_for(lock, std::chrono::seconds(5), [&] { return shutdownRequested; });
             if (shutdownRequested) break;
+            if (hub && std::chrono::steady_clock::now() >= nextReport)
+            {
+                // Every five minutes, as jupyterhub-singleuser does. On a thread of its own: the hub may be slow to
+                // answer. A kernel at work counts as activity, or a long cell would be stopped under its user.
+                nextReport = std::chrono::steady_clock::now() + std::chrono::minutes(5);
+                const auto now = std::chrono::system_clock::now();
+                const auto lastActivity = registry.anyBusy() ? now : now - std::chrono::milliseconds(activity.idleMs());
+                std::thread([hub, lastActivity]() {
+                    hub->reportActivity(lastActivity);
+                }).detach();
+            }
             if (idleShutdownMinutes > 0 && activity.openConnections() <= 0 &&
-                activity.idleMs() >= idleShutdownMinutes * 60 * 1000)
+                activity.idleMs() >= idleShutdownMinutes * 60 * 1000 && !registry.anyBusy())
             {
                 std::cerr << "[themisto] idle for " << idleShutdownMinutes << " minutes with no client; shutting down" << std::endl;
                 break;
@@ -197,7 +343,10 @@ int main(int argc, char* argv[])
     {
         registry.stopSession(session.value("sessionId", ""));
     }
-    wsRelay.stop();
-    httpApi.stop();
-    return 0;
+    // Not httpApi.stop(), which would wait for every open WebSocket: stopping the sessions has told their clients
+    // (a moment for that to go out), and nothing else is left to finish.
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    std::cout.flush();
+    std::cerr.flush();
+    std::_Exit(0);
 }

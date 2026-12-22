@@ -7,23 +7,23 @@
 #include <ixwebsocket/IXWebSocketServer.h>
 
 #include "activity.hpp"
+#include "outbox.hpp"
 #include "session_registry.hpp"
 
 namespace themisto
 {
-    // One WebSocket connection per session, at /sessions/<id>/messages.
-    // Outbound: iopub/shell traffic relayed from Session::onMessage
-    // (populated by SessionRegistry's poll thread) plus a kernelExit event
-    // on heartbeat-detected crash. Inbound: {type:"execute"|"inputReply"|"request", ...}
-    // frames forwarded into SessionRegistry::sendExecute/sendInputReply/
-    // sendRequest. A "request" frame ({id, channel, msgType, content}) that
-    // can't be sent is answered with {type:"requestError", id, error}.
+    // The WebSocket side of the locked-down local supervisor: sessions at
+    // /sessions/<id>/messages, any number of clients each, on a port of its
+    // own on 127.0.0.1. What is said on a connection is ClientConnection's.
+    // (With the options that open Themisto to other clients, HttpApi serves
+    // the same path on the one HTTP port instead, and this is not started.)
     class WsRelay
     {
     public:
         // `token`: what every connection must present, as ?token= or an
         // Authorization header (see access.hpp); empty turns the check off.
-        WsRelay(SessionRegistry& registry, std::string token, Activity& activity);
+        WsRelay(SessionRegistry& registry, std::string token, Activity& activity,
+                std::size_t maxQueuedBytes = Outbox::kDefaultMaxQueued);
         ~WsRelay();
 
         WsRelay(const WsRelay&) = delete;
@@ -38,6 +38,7 @@ namespace themisto
         SessionRegistry& m_registry;
         std::string m_token;
         Activity& m_activity;
+        const std::size_t m_maxQueuedBytes;
         std::unique_ptr<ix::WebSocketServer> m_server;
     };
 }

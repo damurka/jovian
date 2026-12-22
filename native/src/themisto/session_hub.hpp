@@ -1,0 +1,145 @@
+#ifndef THEMISTO_SESSION_HUB_HPP
+#define THEMISTO_SESSION_HUB_HPP
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+
+#include "adrastea/message.hpp"
+
+namespace themisto
+{
+    // One WebSocket message, ready to send. Shared, not copied: several
+    // clients may be sent the same 10 MB output.
+    struct Frame
+    {
+        std::shared_ptr<const std::string> data;
+        bool binary = false;
+
+        std::size_t size() const { return data ? data->size() : 0; }
+    };
+
+    Frame textFrame(std::string text);
+
+    // A message from the kernel on its way to the clients. Each protocol's
+    // form of it is written on first use and then shared by every client that
+    // speaks that protocol, so a session with only one kind never pays for
+    // the other. Rendered only under the hub's lock.
+    class RelayedMessage
+    {
+    public:
+        // `channel`: "iopub", "shell", "control" or "stdin".
+        RelayedMessage(std::string channel, std::string topic, std::shared_ptr<const adrastea::MessageBase> message);
+
+        const std::string& channel() const { return m_channel; }
+        std::string type() const { return m_message->header().value("msg_type", ""); }
+        // The msg_id of the request it answers or belongs to.
+        std::string parentId() const;
+        const adrastea::json& content() const { return m_message->content(); }
+
+        // Themisto's own: {"type":"message","channel","topic","msg_type","parent_msg_id","content"}.
+        const Frame& native() const;
+        // Jupyter Server's: {"channel","header","parent_header","metadata","content","buffers"}, in the binary
+        // form when the message has buffers.
+        const Frame& jupyter() const;
+
+    private:
+        std::string withContent(const adrastea::json& envelope) const;
+
+        std::string m_channel;
+        std::string m_topic;
+        std::shared_ptr<const adrastea::MessageBase> m_message;
+        mutable Frame m_native;
+        mutable Frame m_jupyter;
+    };
+
+    enum class SessionEvent
+    {
+        KernelExited,     // on its own; `detail` says how
+        KernelRestarting, // asked for: the old kernel has ended, a new one is about to start under the same id
+        KernelRestarted,  // ... and has
+        Stopped           // the session is gone: nothing more will come
+    };
+
+    // What a client is told when it attaches.
+    struct Attached
+    {
+        // Messages the kernel sent while no client was attached: replayed right after this ...
+        std::size_t replayed = 0;
+        // ... and those that did not fit in the replay buffer, lost.
+        std::size_t dropped = 0;
+    };
+
+    // Called with the hub's lock held, on whatever thread has something to
+    // say: they may only queue (Outbox::push), never send or call the hub.
+    struct Subscriber
+    {
+        std::function<void(const Attached&)> onAttached;
+        std::function<void(const RelayedMessage&)> onMessage;
+        std::function<void(SessionEvent, const std::string& detail)> onEvent;
+    };
+
+    // The clients of one session, any number of them. It outlives the kernel
+    // process: a restart hands it to the new one, so nobody is disconnected.
+    //
+    // As in Jupyter, output (iopub) goes to every client, and what answers a
+    // request (a reply; an input_request, which asks whoever ran the code)
+    // only to the client that made it -- or, when that one is gone, to all
+    // who are there, since one of them may be the same user reconnected.
+    //
+    // With nobody attached, messages are kept, the oldest dropped beyond
+    // `replayBytes`, and given to the next client.
+    class SessionHub
+    {
+    public:
+        using SubscriberId = std::uint64_t;
+        static constexpr std::size_t kDefaultReplayBytes = 64u << 20;
+
+        explicit SessionHub(std::size_t replayBytes = kDefaultReplayBytes) : m_replayBytes(replayBytes) {}
+
+        SubscriberId subscribe(Subscriber subscriber);
+        // Once this returns, the subscriber is not being called and will not be.
+        void unsubscribe(SubscriberId id);
+        std::size_t subscriberCount() const;
+
+        // Before sending a request: its reply is for this client.
+        void expectReply(const std::string& msgId, SubscriberId id);
+
+        void publish(const RelayedMessage& message);
+        void notify(SessionEvent event, const std::string& detail);
+
+        // "starting", "idle", "busy", "dead": the kernel's last status message.
+        std::string executionState() const;
+        std::chrono::system_clock::time_point lastActivity() const;
+
+    private:
+        void remember(const RelayedMessage& message);
+
+        mutable std::mutex m_mutex;
+        std::map<SubscriberId, Subscriber> m_subscribers;
+        SubscriberId m_nextId = 1;
+        std::unordered_map<std::string, SubscriberId> m_requests;
+
+        // Only once a client has been: nothing before the first is missed by anyone.
+        bool m_hadSubscriber = false;
+        std::size_t m_replayBytes;
+        std::size_t m_backlogBytes = 0;
+        std::size_t m_backlogDropped = 0;
+        std::deque<RelayedMessage> m_backlog;
+        // Set while the kernel is dead, for a client that attaches after it died.
+        bool m_exited = false;
+        std::string m_exitReason;
+
+        std::string m_executionState = "starting";
+        std::chrono::system_clock::time_point m_lastActivity = std::chrono::system_clock::now();
+    };
+}
+
+#endif

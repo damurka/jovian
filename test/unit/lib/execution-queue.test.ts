@@ -296,6 +296,28 @@ test('ExecutionQueue', async (t) => {
         await assert.rejects(p2, /Queue cleared/);
     });
 
+    await t.test('fail() rejects the execution in flight and sends the next one', { timeout: 5000 }, async () => {
+        const emitter = new EventEmitter();
+        let nextMsgId = 0;
+        const sent: string[] = [];
+        const queue = new ExecutionQueue({ execute: (code: string) => { sent.push(code); return `msg-${++nextMsgId}`; } }, emitter);
+
+        const refused = queue.execute('first', { timeout: 0 });
+        const next = queue.execute('second');
+        assert.deepStrictEqual(sent, ['first']);
+
+        assert.strictEqual(queue.fail('msg-1', new Error('session not found')), true);
+        await assert.rejects(refused, /session not found/);
+        assert.deepStrictEqual(sent, ['first', 'second']);
+
+        emitter.emit('message', message('status', 'msg-2', { execution_state: 'idle' }));
+        emitter.emit('message', message('execute_reply', 'msg-2', { status: 'ok', execution_count: 1 }));
+        assert.strictEqual((await next).success, true);
+        assert.strictEqual(queue.busy, false);
+
+        assert.strictEqual(queue.fail('msg-1', new Error('again')), false, 'an id that is not in flight is not the queue\'s');
+    });
+
     await t.test('should clear queue', async () => {
         const emitter = new EventEmitter();
         const mockAddon = { execute: () => 'msg-x' };

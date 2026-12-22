@@ -758,6 +758,8 @@ export function forgetDiscoveredRuntimes(): void {
  * process and the answer reused.
  */
 export async function withDiscoveredRuntime(options: EngineOptions, context?: DiscoveryContext): Promise<EngineOptions> {
+    // named: the supervisor finds it, and what it runs on
+    if (options.kernelName) return options;
     const missing = (NEEDS[options.kernelType ?? 'r'] ?? []).filter((field) => !options[field]);
     if (missing.length === 0) return options;
     let result = options;

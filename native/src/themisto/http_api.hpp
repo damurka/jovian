@@ -2,26 +2,50 @@
 #define THEMISTO_HTTP_API_HPP
 
 #include <functional>
+#include <memory>
+#include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <httplib.h>
 
 #include "activity.hpp"
+#include "auth.hpp"
+#include "client_connection.hpp"
+#include "jupyter_api.hpp"
+#include "jupyterhub.hpp"
 #include "session_registry.hpp"
 
 namespace themisto
 {
-    // REST surface for session lifecycle only (create/list/get/delete/
-    // restart) -- all execute/interrupt/message traffic goes over WsRelay
-    // instead, so there's exactly one place doing request/reply
-    // correlation rather than splitting state across REST and WS.
+    struct ServerOptions
+    {
+        std::string host = "127.0.0.1";
+        int port = 0; // 0: a free one
+        // Every path starts with it: "/", or "/user/ada/" behind a proxy that serves several.
+        std::string base = "/";
+        // Who is let in: whom any of these knows. None: everyone (--no-auth, tests only).
+        std::vector<std::shared_ptr<Authenticator>> authenticators;
+        // Which web pages may send requests. None: no request from a browser at all.
+        OriginPolicy origins;
+        // Also serve the sessions' WebSockets here, on the HTTP port.
+        bool webSockets = false;
+        // The Jupyter Server API, with the files under this folder.
+        std::optional<std::string> jupyterRoot;
+        // Log browsers in through JupyterHub (which is then also one of `authenticators`) instead of our own page.
+        std::shared_ptr<JupyterHub> hub;
+        std::size_t maxQueuedBytes = Outbox::kDefaultMaxQueued;
+    };
+
+    // Everything on the HTTP port: the REST surface for session lifecycle
+    // (create/list/get/delete/restart), and, when the options say so, the
+    // sessions' WebSockets, the Jupyter Server API and the login pages. Every
+    // request passes admit() first.
     class HttpApi
     {
     public:
-        // `token`: what every request must present (see access.hpp); empty
-        // turns the check off.
-        HttpApi(SessionRegistry& registry, std::string token, Activity& activity);
+        HttpApi(SessionRegistry& registry, Activity& activity, ServerOptions options);
 
         // Called (on a server thread) when a client asks the supervisor to
         // shut down (POST /shutdown); main.cpp does the actual stopping.
@@ -31,16 +55,36 @@ namespace themisto
         HttpApi(const HttpApi&) = delete;
         HttpApi& operator=(const HttpApi&) = delete;
 
-        // Binds to an OS-assigned port on 127.0.0.1 and serves in a
-        // background thread. Returns the bound port.
+        // Binds and serves in a background thread. Returns the bound port; throws when it can't be bound.
         int start();
         void stop();
 
     private:
+        using HandlerResponse = httplib::Server::HandlerResponse;
+
+        // Lets a request through (Unhandled) or answers it.
+        HandlerResponse admit(const httplib::Request& req, httplib::Response& res);
+        std::optional<Identity> identify(const httplib::Request& req);
+        bool hasLoginPage() const { return !m_options.hub && !m_options.authenticators.empty() && m_options.origins.any(); }
+        std::string cookieName() const;
+        // The Set-Cookie value; an empty `value` removes the cookie.
+        std::string cookie(const httplib::Request& req, const std::string& name, const std::string& value) const;
+
+        void mountSessions();
+        void mountWebSockets();
+        void mountLogin();
+        void mountHubLogin();
+        void serveWebSocket(httplib::ws::WebSocket& ws, const std::string& sessionId, ClientConnection::Protocol protocol);
+
         SessionRegistry& m_registry;
-        std::string m_token;
         Activity& m_activity;
+        const ServerOptions m_options;
+        const std::string m_route; // m_options.base, for a route's regular expression
+        LoginSessions m_logins;
+        LoginLimiter m_limiter;
+        std::unique_ptr<JupyterApi> m_jupyter;
         std::function<void()> m_onShutdown;
+        int m_port = 0;
         httplib::Server m_server;
         std::thread m_serverThread;
     };

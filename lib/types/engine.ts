@@ -126,6 +126,13 @@ export interface EngineOptions {
     arkPath?: string | undefined;
 
     /**
+     * The kernel by name, instead of the fields that describe it: an installed Jupyter kernel's folder name
+     * ("python3", "ir"), or 'jovian-r' / 'jovian-python' / 'jovian-stata' for Jovian's own. The supervisor finds
+     * it (its kernel.json included) and takes kernelType, kernelArgv ... from it.
+     */
+    kernelName?: string | undefined;
+
+    /**
      * Only used when kernelType is 'jupyter' -- any installed Jupyter kernel (IJava, .NET Interactive, IJulia,
      * ipykernel ...; see listJupyterKernels()), started the classic way: its kernel.json command, the executable
      * first (a full path), with "{connection_file}" where the connection file the supervisor writes goes.

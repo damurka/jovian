@@ -5,7 +5,14 @@ Versions come from tags (`docs/releasing.md`); the newest is first.
 
 ## Unreleased
 
-Nothing yet.
+- **Several clients can share a kernel.** Everyone connected to a session sees its output; a reply goes to whoever asked. Output while nobody is connected is kept (up to 64 MB) and given to the next client, where it used to be lost. A restart or stop by one client is told to the others: `Session` emits `'restarted'` or `'exit'`.
+- **Kernels by name:** `createSession({ kernelName: 'python3' })` starts any installed Jupyter kernel; the supervisor finds and reads its `kernel.json`. Elara is optional: the supervisor starts without it.
+- **Themisto can be a server** ([guide](docs/guides/server.md)), when asked to: everything on one port, for browsers (`--allow-origin`), people (a login page, with a password or the token) and other machines (behind an HTTPS proxy). The default is as locked down as before.
+- **The Jupyter Server API** (`--jupyter`): kernels, sessions, files, for clients of a Jupyter Server.
+- **JupyterHub** (`--jupyterhub`): Themisto as a hub user's server, with the hub's login.
+- A supervisor told to stop when idle (`persistent`) no longer stops while a kernel is at work.
+- A restarting session stays listed, instead of being gone for a moment.
+- **An `execute()` the supervisor cannot send rejects at once**, with the reason: the session is gone (`session not found`), or an option has the wrong type (`invalid execute frame: …`). It used to wait out its timeout, or forever with `timeout: 0`, holding up every cell queued behind it.
 
 ## 0.2.11 (6 October 2026)
 

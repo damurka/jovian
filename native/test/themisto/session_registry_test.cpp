@@ -259,6 +259,35 @@ namespace
     // session_registry.cpp), not the happy path's normal latency.
     constexpr int kTimeoutMs = 90000;
 
+    // Attaches a client that gets the frames of Themisto's own protocol, or the news of the kernel's exit.
+    SessionHub::SubscriberId onMessage(SessionHub& hub, std::function<void(const std::string&)> callback)
+    {
+        Subscriber subscriber;
+        subscriber.onMessage = [callback](const RelayedMessage& message) { callback(*message.native().data); };
+        return hub.subscribe(std::move(subscriber));
+    }
+    void onMessage(const std::shared_ptr<Session>& session, std::function<void(const std::string&)> callback)
+    {
+        onMessage(*session->hub, std::move(callback));
+    }
+    void onKernelExit(Session& session, std::function<void(const std::string&)> callback)
+    {
+        Subscriber subscriber;
+        subscriber.onEvent = [callback](SessionEvent event, const std::string& detail) {
+            if (event == SessionEvent::KernelExited) callback(detail);
+        };
+        session.hub->subscribe(std::move(subscriber));
+    }
+    void onKernelExit(const std::shared_ptr<Session>& session, std::function<void(const std::string&)> callback)
+    {
+        onKernelExit(*session, std::move(callback));
+    }
+    // Every client's callbacks may refer to a test's locals: none may be called once it returns.
+    void detach(const std::shared_ptr<Session>& session)
+    {
+        for (SessionHub::SubscriberId id = 1; id < 20; ++id) session->hub->unsubscribe(id);
+    }
+
     // Captures everything a session relays (the same JSON envelopes ws_relay
     // forwards to a client) plus any kernelExit, so tests can wait on and
     // inspect specific replies by msg_type + parent_msg_id.
@@ -267,15 +296,14 @@ namespace
     public:
         explicit Collector(const std::shared_ptr<Session>& session)
         {
-            std::lock_guard<std::mutex> lock(session->callbackMutex);
-            session->onMessage = [this](const std::string& text) {
+            onMessage(session, [this](const std::string& text) {
                 std::lock_guard<std::mutex> lock2(m_mutex);
                 m_messages.push_back(json::parse(text));
-            };
-            session->onKernelExit = [this](const std::string& reason) {
+            });
+            onKernelExit(session, [this](const std::string& reason) {
                 std::lock_guard<std::mutex> lock2(m_mutex);
                 m_kernelExits.push_back(reason);
-            };
+            });
         }
 
         std::optional<json> find(const std::string& msgType, const std::string& parentMsgId)
@@ -509,11 +537,10 @@ TEST(SessionStructTest, EmitKernelExitInvokesTheRegisteredCallback)
     bool invoked = false;
     std::string receivedReason;
     {
-        std::lock_guard<std::mutex> lock(session.callbackMutex);
-        session.onKernelExit = [&](const std::string& reason) {
+        onKernelExit(session, [&](const std::string& reason) {
             invoked = true;
             receivedReason = reason;
-        };
+        });
     }
 
     session.emitKernelExit("process exited with code 0x1");
@@ -595,11 +622,10 @@ TEST_F(SessionRegistryTest, ExecuteRoundTripsThroughTheRealKernel)
     std::vector<json> received;
     std::mutex receivedMutex;
     {
-        std::lock_guard<std::mutex> lock(session->callbackMutex);
-        session->onMessage = [&](const std::string& text) {
+        onMessage(session, [&](const std::string& text) {
             std::lock_guard<std::mutex> lock2(receivedMutex);
             received.push_back(json::parse(text));
-        };
+        });
     }
 
     const std::string msgId = "test-exec-1";
@@ -660,11 +686,10 @@ TEST_F(SessionRegistryTest, SendHistoryReturnsAGenuineHistoryReplyForRealExecuti
     std::vector<json> received;
     std::mutex receivedMutex;
     {
-        std::lock_guard<std::mutex> lock(session->callbackMutex);
-        session->onMessage = [&](const std::string& text) {
+        onMessage(session, [&](const std::string& text) {
             std::lock_guard<std::mutex> lock2(receivedMutex);
             received.push_back(json::parse(text));
-        };
+        });
     }
 
     ASSERT_TRUE(m_registry->sendExecute(id, "hist-exec-1", "42", json::object()));
@@ -785,8 +810,7 @@ TEST_F(SessionRegistryTest, PollLoopDetectsAnExternallyKilledKernelProcessQuickl
 
     std::string exitReason;
     {
-        std::lock_guard<std::mutex> lock(session->callbackMutex);
-        session->onKernelExit = [&](const std::string& reason) { exitReason = reason; };
+        onKernelExit(session, [&](const std::string& reason) { exitReason = reason; });
     }
 
     // Not stopSession()/kill() through the registry -- that's the graceful
@@ -844,11 +868,10 @@ TEST_F(SessionRegistryTest, RestartSessionReplacesTheKernelButKeepsTheSameId)
     std::vector<json> received;
     std::mutex receivedMutex;
     {
-        std::lock_guard<std::mutex> lock(session->callbackMutex);
-        session->onMessage = [&](const std::string& text) {
+        onMessage(session, [&](const std::string& text) {
             std::lock_guard<std::mutex> lock2(receivedMutex);
             received.push_back(json::parse(text));
-        };
+        });
     }
 
     const std::string msgId = "test-restart-exec";
@@ -973,11 +996,10 @@ TEST_F(SessionRegistryTest, ConcurrentExecuteDuringARestartDoesNotCrashOrLeak)
     std::vector<json> received;
     std::mutex receivedMutex;
     {
-        std::lock_guard<std::mutex> lock(session->callbackMutex);
-        session->onMessage = [&](const std::string& text) {
+        onMessage(session, [&](const std::string& text) {
             std::lock_guard<std::mutex> lock2(receivedMutex);
             received.push_back(json::parse(text));
-        };
+        });
     }
     const std::string msgId = "post-race-exec";
     ASSERT_TRUE(m_registry->sendExecute(id, msgId, "1 + 1", json::object()));
@@ -1416,11 +1438,10 @@ TEST_F(SessionRegistryTest, ALargeOutputIsRelayedWholeAsOneLineOfJson)
     std::mutex mutex;
     std::vector<std::string> frames;
     {
-        std::lock_guard<std::mutex> lock(session->callbackMutex);
-        session->onMessage = [&](const std::string& text) {
+        onMessage(session, [&](const std::string& text) {
             std::lock_guard<std::mutex> guard(mutex);
             frames.push_back(text);
-        };
+        });
     }
 
     ASSERT_TRUE(m_registry->sendExecute(id, "big-1",
@@ -1461,8 +1482,7 @@ TEST_F(SessionRegistryTest, ALargeOutputIsRelayedWholeAsOneLineOfJson)
     EXPECT_EQ(text, std::string(2000000, 'x') + "\n\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80 \"quoted\" back\\slash");
 
     {
-        std::lock_guard<std::mutex> lock(session->callbackMutex);
-        session->onMessage = nullptr;
+        detach(session);
     }
     m_registry->stopSession(id);
 }

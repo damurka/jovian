@@ -19,6 +19,8 @@
 #include "adrastea/transport/client/client_zmq.hpp"
 
 #include "kernel_process.hpp"
+#include "kernelspecs.hpp"
+#include "session_hub.hpp"
 
 namespace themisto
 {
@@ -66,6 +68,11 @@ namespace themisto
         // handles) or "signal" (the default, as in Jupyter: an OS signal).
         std::string kernelInterruptMode;
 
+        // The kernel by name, in place of all of the above: an installed
+        // kernelspec, or one of Jovian's own (kernelspecs.hpp). Resolved when
+        // the session is created, which fills in the others.
+        std::string kernelName;
+
         // Directory the kernel process starts in (empty = the supervisor's own).
         std::string workingDirectory;
     };
@@ -92,12 +99,9 @@ namespace themisto
     // memory reporting isn't implemented for this platform.
     json sessionToJson(const Session& session);
 
-    // One R kernel session: the spawned elara process plus the ZMQ
-    // client connected to it. Message traffic (execute/interrupt replies,
-    // iopub output) is pumped out via `onMessage`, set by whichever
-    // WebSocket connection is currently attached to this session
-    // (ws_relay.cpp) -- there is at most one at a time, mirroring one
-    // Session object client-side owning one WS connection.
+    // One kernel session: the spawned kernel process plus the ZMQ client
+    // connected to it. What the kernel sends is published to `hub`, which
+    // every attached WebSocket client is subscribed to.
     class Session
     {
     public:
@@ -108,13 +112,9 @@ namespace themisto
         std::unique_ptr<adrastea::ClientZmq> client;
         std::atomic<SessionStatus> status{ SessionStatus::Starting };
 
-        std::mutex callbackMutex;
-        std::function<void(std::string)> onMessage; // by value: a frame can be megabytes, and is moved on
-        std::function<void(const std::string&)> onKernelExit;
-        // Which relay connection set the two callbacks above (guarded by
-        // callbackMutex): a connection that closes clears them only if they
-        // are still its own, not a newer connection's.
-        const void* callbackOwner = nullptr;
+        // Handed on to the new Session when the kernel is restarted, so its
+        // clients stay connected.
+        std::shared_ptr<SessionHub> hub = std::make_shared<SessionHub>();
 
         std::atomic<bool> polling{ false };
         std::thread pollThread;
@@ -135,8 +135,18 @@ namespace themisto
 
         ~Session();
 
-        void emitMessage(std::string jsonText);
-        void emitKernelExit(const std::string& reason);
+        void emitKernelExit(const std::string& reason) { hub->notify(SessionEvent::KernelExited, reason); }
+    };
+
+    // A Jupyter message as a client wrote it, to be passed on to the kernel.
+    struct KernelRequest
+    {
+        std::string channel; // "shell", "control" or "stdin"
+        json header;
+        json parentHeader = json::object();
+        json metadata = json::object();
+        json content = json::object();
+        adrastea::buffer_sequence buffers;
     };
 
     class SessionRegistry
@@ -150,7 +160,8 @@ namespace themisto
         // isn't built by default, see JOVIAN_BUILD_CARPO) fails the
         // individual createSession() call for that type with a clear error
         // rather than the whole supervisor refusing to start.
-        SessionRegistry(std::map<std::string, std::string> kernelExePaths, std::string registrationIp);
+        SessionRegistry(std::map<std::string, std::string> kernelExePaths, std::string registrationIp,
+                        std::size_t replayBytes = SessionHub::kDefaultReplayBytes);
         ~SessionRegistry();
 
         // Binds the shared registration listener. Must be called once
@@ -162,6 +173,13 @@ namespace themisto
 
         std::shared_ptr<Session> getSession(const std::string& id);
         json listSessions();
+        std::vector<std::shared_ptr<Session>> sessions();
+
+        // The kernels that can be started by name (SessionOptions::kernelName).
+        KernelSpecs& kernelSpecs() { return m_kernelSpecs; }
+
+        // Whether any kernel is running code.
+        bool anyBusy();
 
         // Sends the kernel a real shutdown_request (content.restart = the
         // `restart` argument, so the shutdown_reply it sends back reports
@@ -181,7 +199,13 @@ namespace themisto
         std::string restartSession(const std::string& id, std::string& error,
                                     std::optional<SessionOptions> newOptions = std::nullopt);
 
-        bool sendExecute(const std::string& sessionId, const std::string& msgId, const std::string& code, const json& options);
+        // `client` (here and below): the subscriber the reply is for; 0 for everyone.
+        bool sendExecute(const std::string& sessionId, const std::string& msgId, const std::string& code, const json& options,
+                         SessionHub::SubscriberId client = 0);
+
+        // A message from a client that speaks Jupyter's own protocol, passed
+        // on as it is, whatever its type. False when it can't be sent.
+        bool sendMessage(const std::string& sessionId, KernelRequest request, SessionHub::SubscriberId client);
 
         // Generic client -> kernel request over the shell or control channel,
         // for every Jupyter request type that has a plain request/reply (or,
@@ -200,7 +224,8 @@ namespace themisto
         // false with `error` set for an unknown session, a type that isn't
         // allowed on that channel, or a session with no live client.
         bool sendRequest(const std::string& sessionId, const std::string& channel, const std::string& msgType,
-                         const std::string& msgId, const json& content, std::string& error);
+                         const std::string& msgId, const json& content, std::string& error,
+                         SessionHub::SubscriberId client = 0);
 
         bool sendInterrupt(const std::string& sessionId, const std::string& msgId);
 
@@ -225,7 +250,12 @@ namespace themisto
         bool sendInputReply(const std::string& sessionId, const std::string& value);
 
     private:
-        std::string createSessionWithId(const std::string& id, SessionOptions options, std::string& error);
+        std::string createSessionWithId(const std::string& id, SessionOptions options, std::string& error,
+                                        std::shared_ptr<SessionHub> hub);
+        // Fills in what options.kernelName stands for; false (and `error`) when there is no such kernel.
+        bool resolveKernelName(SessionOptions& options, std::string& error);
+        // Interrupts the process of a kernel that takes a signal, and answers `requestHeader` for it.
+        void interruptBySignal(Session& session, const json& requestHeader);
 
         // kernelType "jupyter": writes the connection file (five free ports, a
         // fresh key), starts the kernel's own command with it, and returns the
@@ -259,6 +289,8 @@ namespace themisto
         void pollLoop(Session* session);
 
         std::map<std::string, std::string> m_kernelExePaths;
+        KernelSpecs m_kernelSpecs;
+        const std::size_t m_replayBytes;
         std::string m_registrationIp;
         std::string m_registrationPort;
         std::string m_registrationKey;

@@ -24,7 +24,8 @@ namespace themisto { namespace access {
     // differ. An empty token never matches.
     bool tokenMatches(const std::string& presented, const std::string& token);
 
-    // The token in an "Authorization: Bearer <token>" header value, if any.
+    // The token in an "Authorization: Bearer <token>" header value (or
+    // Jupyter's form of it, "token <token>"), if any.
     std::optional<std::string> bearerToken(const std::string& authorization);
 
     // The value of `name` in a URI's query string ("/x?token=abc" -> "abc"),

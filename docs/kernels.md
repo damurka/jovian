@@ -207,6 +207,7 @@ const session = await manager.createSession({
 });
 ```
 
+- **By name:** `createSession({ kernelName: 'java' })` does the same in one step: the supervisor finds the `kernel.json` itself.
 - **Finding them:** `listJupyterKernels()` reads every `kernels/<name>/kernel.json` Jupyter itself would: `$JUPYTER_PATH`, then the user's data folder (`%APPDATA%\jupyter`, `~/Library/Jupyter`, `~/.local/share/jupyter`), then the system's (`%PROGRAMDATA%\jupyter`, `/usr/local/share/jupyter`, `/usr/share/jupyter`); the first of a name wins. One whose command isn't found is listed with `usable: false`.
 - **Starting:** Themisto picks five free ports and a fresh key, writes the standard connection file, runs the command with `{connection_file}` replaced by its path, and connects to the ports itself -- no registration handshake (Elara, Carpo, Callisto and Ark bind their own ports and register them instead). The file is removed when the session ends. Choosing ports ahead of the kernel is how the connection-file protocol works, in Jupyter too: a port taken before the kernel binds it makes that start fail, and creating the session again picks new ones.
 - **Interrupt:** a kernel whose `interrupt_mode` is `message` gets an `interrupt_request`; otherwise (`signal`, Jupyter's default) Themisto interrupts the process as Jupyter does -- on Windows by setting the event it handed the kernel in `JPY_INTERRUPT_EVENT`, elsewhere with `SIGINT` -- and answers the request itself.

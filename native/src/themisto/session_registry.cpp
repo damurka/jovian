@@ -97,26 +97,20 @@ namespace themisto
         }
     }
 
-    void Session::emitMessage(std::string jsonText)
+    namespace
     {
-        std::lock_guard<std::mutex> lock(callbackMutex);
-        if (onMessage)
+        std::vector<std::string> kernelTypes(const std::map<std::string, std::string>& kernelExePaths)
         {
-            onMessage(std::move(jsonText));
+            std::vector<std::string> types;
+            for (const auto& [type, path] : kernelExePaths) types.push_back(type);
+            return types;
         }
     }
 
-    void Session::emitKernelExit(const std::string& reason)
-    {
-        std::lock_guard<std::mutex> lock(callbackMutex);
-        if (onKernelExit)
-        {
-            onKernelExit(reason);
-        }
-    }
-
-    SessionRegistry::SessionRegistry(std::map<std::string, std::string> kernelExePaths, std::string registrationIp)
+    SessionRegistry::SessionRegistry(std::map<std::string, std::string> kernelExePaths, std::string registrationIp, std::size_t replayBytes)
         : m_kernelExePaths(std::move(kernelExePaths))
+        , m_kernelSpecs(kernelTypes(m_kernelExePaths))
+        , m_replayBytes(replayBytes)
         , m_registrationIp(std::move(registrationIp))
     {
     }
@@ -259,11 +253,45 @@ namespace themisto
     std::string SessionRegistry::createSession(SessionOptions options, std::string& error)
     {
         std::string id = adrastea::newGuid().toString();
-        return createSessionWithId(id, std::move(options), error);
+        return createSessionWithId(id, std::move(options), error, std::make_shared<SessionHub>(m_replayBytes));
     }
 
-    std::string SessionRegistry::createSessionWithId(const std::string& id, SessionOptions options, std::string& error)
+    bool SessionRegistry::resolveKernelName(SessionOptions& options, std::string& error)
     {
+        auto spec = m_kernelSpecs.find(options.kernelName);
+        if (!spec)
+        {
+            error = "no kernel named '" + options.kernelName + "' is installed";
+            return false;
+        }
+        if (!spec->usable)
+        {
+            error = "the kernel '" + options.kernelName + "' can't be started: " + spec->problem;
+            return false;
+        }
+        options.kernelType = spec->kernelType;
+        if (spec->kernelType == "jupyter")
+        {
+            options.kernelArgv = spec->argv;
+            options.kernelInterruptMode = spec->interruptMode;
+            for (const auto& [name, value] : spec->env) options.kernelEnv.emplace(name, value); // the caller's win
+        }
+        else
+        {
+            std::string& home = spec->kernelType == "r" ? options.rHome : spec->kernelType == "python" ? options.pythonHome : options.stataHome;
+            if (home.empty()) home = spec->home;
+        }
+        return true;
+    }
+
+    std::string SessionRegistry::createSessionWithId(const std::string& id, SessionOptions options, std::string& error,
+                                                     std::shared_ptr<SessionHub> hub)
+    {
+        if (!options.kernelName.empty() && !resolveKernelName(options, error))
+        {
+            return std::string();
+        }
+
         // Ark (Posit's R kernel) is not shipped with Jovian: its executable
         // comes with the request (arkPath), or from --ark-exe.
         std::string kernelExePath;
@@ -304,6 +332,7 @@ namespace themisto
         auto session = std::make_shared<Session>();
         session->id = id;
         session->options = options;
+        session->hub = std::move(hub);
 
         KernelProcessOptions procOptions;
         procOptions.kernelExePath = kernelExePath;
@@ -443,7 +472,7 @@ namespace themisto
                 // still-running kernel (a deadlock, not an exit) is
                 // unaffected: that case is never caught by pollLoop()'s
                 // isAlive() check at all, only by this heartbeat timeout.
-                if (s->status == SessionStatus::Crashed || s->status == SessionStatus::Stopped)
+                if (s->status == SessionStatus::Crashed || s->status == SessionStatus::Stopped || s->expectingExit)
                 {
                     return;
                 }
@@ -483,44 +512,10 @@ namespace themisto
     {
         auto* client = session->client.get();
 
-        // Field names are snake_case (msg_type/parent_msg_id), not the
-        // camelCase used elsewhere in this file, because this envelope
-        // shape is consumed as-is by the TS side's existing
-        // MessageParser.parse() (lib/messaging/message-parser.ts), which
-        // expects exactly these keys -- reusing it outright instead of
-        // writing a second parser.
-        // The frame a client gets for one of the kernel's messages. A large message's content is the text the
-        // kernel sent, put in as it is (MessageBase::contentText()): parsing 10 MB to write the same 10 MB again
-        // was two thirds of what a large output or reply cost here.
-        auto frameFor = [](const char* channel, const std::string& topic, const adrastea::MessageBase& msg) {
-            json envelope = {
-                { "type", "message" },
-                { "channel", channel },
-                { "topic", topic },
-                { "msg_type", msg.header().value("msg_type", "") },
-                { "parent_msg_id", msg.parentHeader().value("msg_id", "") }
-            };
-            const std::string* contentText = msg.contentText();
-            if (contentText == nullptr)
-            {
-                envelope["content"] = msg.content();
-                return envelope.dump();
-            }
-            std::string head = envelope.dump();
-            head.pop_back(); // the closing brace: the content goes before it
-            std::string frame;
-            frame.reserve(head.size() + contentText->size() + 16);
-            frame += head;
-            frame += ",\"content\":";
-            frame += *contentText;
-            frame += '}';
-            return frame;
-        };
-
-        auto relay = [session, frameFor](const char* channel, const adrastea::Message& msg) {
-            std::string msgType = msg.header().value("msg_type", "");
-            if (msgType == "shutdown_reply") session->answeredShutdown = true;
-            session->emitMessage(frameFor(channel, msgType, msg));
+        auto relay = [session](const char* channel, adrastea::Message message) {
+            std::string type = message.header().value("msg_type", "");
+            if (type == "shutdown_reply") session->answeredShutdown = true;
+            session->hub->publish({ channel, std::move(type), std::make_shared<const adrastea::Message>(std::move(message)) });
         };
 
         auto drainIopub = [&]() {
@@ -528,8 +523,8 @@ namespace themisto
             {
                 if (auto pubOpt = client->popIopubMessage())
                 {
-                    auto& msg = pubOpt.value();
-                    session->emitMessage(frameFor("iopub", msg.topic(), msg));
+                    std::string topic = pubOpt->topic();
+                    session->hub->publish({ "iopub", std::move(topic), std::make_shared<const adrastea::PubMessage>(std::move(*pubOpt)) });
                 }
             }
         };
@@ -543,11 +538,11 @@ namespace themisto
         auto drainReplyChannels = [&]() {
             while (auto shellOpt = client->receiveOnShell(false))
             {
-                relay("shell", shellOpt.value());
+                relay("shell", std::move(*shellOpt));
             }
             while (auto controlOpt = client->receiveOnControl(false))
             {
-                relay("control", controlOpt.value());
+                relay("control", std::move(*controlOpt));
             }
             // input_request: the interpreter blocked on e.g. R's readline()
             // or Python's input() (adrastea::blockingInputRequest(), which
@@ -558,7 +553,7 @@ namespace themisto
             // what actually unblocks the kernel.
             while (auto stdinOpt = client->receiveOnStdin(false))
             {
-                relay("stdin", stdinOpt.value());
+                relay("stdin", std::move(*stdinOpt));
             }
         };
 
@@ -628,6 +623,9 @@ namespace themisto
             { "heartbeat", heartbeat },
             { "sessionId", session.id },
             { "status", toString(session.status.load()) },
+            // What the kernel says it is doing ("idle", "busy", "starting"), and how many clients are attached
+            { "executionState", session.hub->executionState() },
+            { "connections", session.hub->subscriberCount() },
             { "kernelType", session.options.kernelType },
             { "workingDirectory", session.options.workingDirectory },
             { "pid", session.process ? session.process->pid() : 0 },
@@ -645,12 +643,33 @@ namespace themisto
                 { "stataHome", session.options.stataHome },
                 { "stataEdition", session.options.stataEdition },
                 { "arkPath", session.options.arkPath },
+                { "kernelName", session.options.kernelName },
+                { "kernelArgv", session.options.kernelArgv },
+                { "kernelEnv", session.options.kernelEnv },
+                { "kernelInterruptMode", session.options.kernelInterruptMode },
                 { "workingDirectory", session.options.workingDirectory }
             } }
         };
         std::optional<std::uint64_t> mem = session.process ? session.process->memoryUsageBytes() : std::nullopt;
         result["memoryBytes"] = mem.has_value() ? json(mem.value()) : json(nullptr);
         return result;
+    }
+
+    std::vector<std::shared_ptr<Session>> SessionRegistry::sessions()
+    {
+        std::lock_guard<std::mutex> lock(m_sessionsMutex);
+        std::vector<std::shared_ptr<Session>> result;
+        for (auto& [id, session] : m_sessions) result.push_back(session);
+        return result;
+    }
+
+    bool SessionRegistry::anyBusy()
+    {
+        for (const auto& session : sessions())
+        {
+            if (session->status == SessionStatus::Ready && session->hub->executionState() == "busy") return true;
+        }
+        return false;
     }
 
     json SessionRegistry::listSessions()
@@ -664,7 +683,8 @@ namespace themisto
         return result;
     }
 
-    bool SessionRegistry::sendExecute(const std::string& sessionId, const std::string& msgId, const std::string& code, const json& options)
+    bool SessionRegistry::sendExecute(const std::string& sessionId, const std::string& msgId, const std::string& code, const json& options,
+                                      SessionHub::SubscriberId client)
     {
         // Same per-id lock stopSession()/restartSession() hold for their
         // entire duration -- without it, this could grab a session's
@@ -699,12 +719,54 @@ namespace themisto
         };
 
         adrastea::Message req({ "client_id" }, header, json::object(), json::object(), content, adrastea::buffer_sequence());
+        session->hub->expectReply(msgId, client);
         session->client->sendOnShell(std::move(req));
         return true;
     }
 
+    void SessionRegistry::interruptBySignal(Session& session, const json& requestHeader)
+    {
+        const bool interrupted = session.process && session.process->interrupt();
+        json content = interrupted
+            ? json{ { "status", "ok" } }
+            : json{ { "status", "error" }, { "ename", "InterruptFailed" }, { "evalue", "the kernel process could not be interrupted" } };
+        session.hub->publish({ "control", "interrupt_reply", std::make_shared<const adrastea::Message>(
+            adrastea::Message::guid_list{}, adrastea::makeHeader("interrupt_reply", "themisto", session.id), requestHeader,
+            json::object(), std::move(content), adrastea::buffer_sequence()) });
+    }
+
+    bool SessionRegistry::sendMessage(const std::string& sessionId, KernelRequest request, SessionHub::SubscriberId client)
+    {
+        // The same lock as sendExecute(), for the same reason.
+        std::lock_guard<std::recursive_mutex> opLock(*getSessionOperationLock(sessionId));
+
+        auto session = getSession(sessionId);
+        if (!session || !session->client || !request.header.is_object())
+        {
+            return false;
+        }
+        const std::string msgId = request.header.value("msg_id", "");
+        const std::string type = request.header.value("msg_type", "");
+        if (type.ends_with("_request")) session->hub->expectReply(msgId, client);
+
+        if (type == "interrupt_request" && session->options.kernelType == "jupyter" && session->options.kernelInterruptMode != "message")
+        {
+            interruptBySignal(*session, request.header);
+            return true;
+        }
+
+        adrastea::Message message({ "client_id" }, std::move(request.header), std::move(request.parentHeader), std::move(request.metadata),
+                                  std::move(request.content), std::move(request.buffers));
+        if (request.channel == "shell") session->client->sendOnShell(std::move(message));
+        else if (request.channel == "control") session->client->sendOnControl(std::move(message));
+        else if (request.channel == "stdin") session->client->sendOnStdin(std::move(message));
+        else return false;
+        return true;
+    }
+
     bool SessionRegistry::sendRequest(const std::string& sessionId, const std::string& channel, const std::string& msgType,
-                                      const std::string& msgId, const json& content, std::string& error)
+                                      const std::string& msgId, const json& content, std::string& error,
+                                      SessionHub::SubscriberId client)
     {
         static const std::set<std::string> kShellRequests = {
             "complete_request", "inspect_request", "is_complete_request", "kernel_info_request",
@@ -736,25 +798,18 @@ namespace themisto
             return false;
         }
 
+        json header = adrastea::makeHeader(msgType, "client_user", sessionId);
+        header["msg_id"] = msgId;
+        // (a comm_* message has no reply)
+        if (msgType.ends_with("_request")) session->hub->expectReply(msgId, client);
+
         // A Jupyter kernel interrupted by signal: the supervisor interrupts the
         // process itself, and answers for it (the kernel sends no reply)
         if (msgType == "interrupt_request" && session->options.kernelType == "jupyter" && session->options.kernelInterruptMode != "message")
         {
-            const bool interrupted = session->process && session->process->interrupt();
-            json envelope = {
-                { "type", "message" },
-                { "channel", "control" },
-                { "topic", "interrupt_reply" },
-                { "msg_type", "interrupt_reply" },
-                { "parent_msg_id", msgId },
-                { "content", interrupted ? json{ { "status", "ok" } } : json{ { "status", "error" }, { "ename", "InterruptFailed" }, { "evalue", "the kernel process could not be interrupted" } } }
-            };
-            session->emitMessage(envelope.dump());
+            interruptBySignal(*session, header);
             return true;
         }
-
-        json header = adrastea::makeHeader(msgType, "client_user", sessionId);
-        header["msg_id"] = msgId;
 
         adrastea::Message req({ "client_id" }, header, json::object(), json::object(),
                               content.is_object() ? content : json::object(), adrastea::buffer_sequence());
@@ -888,6 +943,14 @@ namespace themisto
             session->process->kill();
         }
 
+        // On its way back: it stays listed, and its clients can come and go,
+        // until restartSession() puts the new one in its place.
+        if (restart)
+        {
+            session->status = SessionStatus::Starting;
+            return true;
+        }
+
         session->status = SessionStatus::Stopped;
         // A stopped session is permanently terminal -- unlike Crashed, it
         // can never come back (Session.restart() on the TS side refuses
@@ -907,18 +970,12 @@ namespace themisto
         // copy (e.g. an in-flight WS ConnectionState) keeps the object
         // alive exactly as long as it needs it, then it's destroyed
         // normally once dropped, no dangling pointer possible.
-        //
-        // restartSession() (below) already independently erases and
-        // recreates this same id's entry around its own stopSession() call,
-        // so this doesn't change that path's behavior at all -- it's
-        // already proven safe there (ConcurrentRestartsForTheSameSession
-        // DontLeakAnExtraKernelProcess, ConcurrentExecuteDuringARestart
-        // DoesNotCrashOrLeak); this just makes a genuinely standalone stop
-        // (not a restart's internal one) release the same way.
         {
             std::lock_guard<std::mutex> lock(m_sessionsMutex);
             m_sessions.erase(id);
         }
+        // Whoever else is attached learns it now, not from its next request.
+        session->hub->notify(SessionEvent::Stopped, "the session was stopped");
 
         return true;
     }
@@ -950,11 +1007,17 @@ namespace themisto
         SessionOptions options = newOptions.has_value() ? *newOptions : session->options;
         stopSession(id, true);
 
+        session->hub->notify(SessionEvent::KernelRestarting, "");
+        const std::string restarted = createSessionWithId(id, options, error, session->hub);
+        if (restarted.empty())
         {
-            std::lock_guard<std::mutex> lock(m_sessionsMutex);
-            m_sessions.erase(id);
+            {
+                std::lock_guard<std::mutex> lock(m_sessionsMutex);
+                m_sessions.erase(id);
+            }
+            session->hub->notify(SessionEvent::Stopped, "the kernel could not be restarted: " + error);
         }
-
-        return createSessionWithId(id, options, error);
+        else session->hub->notify(SessionEvent::KernelRestarted, "");
+        return restarted;
     }
 }

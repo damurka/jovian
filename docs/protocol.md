@@ -65,17 +65,19 @@ Base URL `http://127.0.0.1:<httpPort>`; both ports, the access token and Themist
 {"type":"supervisorReady","httpPort":51662,"wsPort":58722,"token":"<64 hex digits>","pid":4242}
 ```
 
+This section describes the default, for one program on the same machine. Opened to others ([Themisto as a server](guides/server.md)), both ports are the same one, the line also has a `url`, paths start with `--base-url`, and other ways to get in are added.
+
 Bodies are JSON. Errors are `{"error": "<message>"}`.
 
 ### Access
 
 The API runs code and loads shared libraries from paths it is given, and 127.0.0.1 keeps other machines out but not other programs on this one. So (`native/src/themisto/access.hpp`):
 
-- **Every request needs the token** from the ready line: `Authorization: Bearer <token>` on HTTP; on the WebSocket, `?token=<token>` in the URL (Node's WebSocket cannot send headers) or the same header. Without it: **401** `{"error":"missing or wrong access token"}`, and a WebSocket is closed with code **4401**.
-- **Nothing from a web browser is accepted**, token or not: a request with an `Origin` header, which browsers always send and Node never does, gets **403** (WebSocket: close code **4403**). This stops a web page the user visits from reaching the API.
+- **Every request needs the token** from the ready line: `Authorization: Bearer <token>` (or Jupyter's `token <token>`) on HTTP; on the WebSocket, `?token=<token>` in the URL (Node's WebSocket cannot send headers) or the same header. Without it: **401** `{"error":"missing or wrong access token"}`, and a WebSocket is closed with code **4401**.
+- **Nothing from a web browser is accepted** (unless `--allow-origin` names the page), token or not: a request with an `Origin` header, which browsers always send and Node never does, gets **403** (WebSocket: close code **4403**). This stops a web page the user visits from reaching the API.
 - The token is random per start, or the parent's choice through `JOVIAN_SUPERVISOR_TOKEN` in Themisto's environment (not its command line, which other users can read). `--no-auth` turns the check off; it exists for tests only.
 
-Command-line options: `--kernel-exe`, `--python-kernel-exe`, `--stata-kernel-exe`, `--registration-ip`, `--idle-shutdown-minutes N` (exit, stopping every session, after N minutes with no WebSocket client connected and no request), `--no-auth`.
+Command-line options: `--kernel-exe`, `--python-kernel-exe`, `--stata-kernel-exe`, `--registration-ip`, `--idle-shutdown-minutes N` (exit, stopping every session, after N minutes with no WebSocket client connected, no request and no kernel at work), `--replay-buffer-mb`, `--max-client-buffer-mb`, `--no-auth`, and those of [the server guide](guides/server.md). None of Jovian's kernels has to be there: a missing one only fails the sessions that ask for it.
 
 ### `POST /sessions` — create
 
@@ -89,11 +91,12 @@ Request body (every field optional; unset means "empty"):
 | `pythonHome`, `pythonPath`, `venvPath` | string | Python prefix (`PYTHONHOME`), extra `PYTHONPATH`, venv whose `site-packages` is added to `sys.path`. |
 | `stataHome`, `stataEdition` | string | Stata directory and edition (`"mp"`, `"se"`, `"be"`). |
 | `arkPath` | string | For `"ark"`: the ark executable (Posit's R kernel, not shipped with Jovian). R comes from `rHome` (`R_HOME`). |
+| `kernelName` | string | A kernel by name, in place of all the fields above: an installed Jupyter kernel's folder name (`python3`, `ir`), or `jovian-r`, `jovian-python`, `jovian-stata`. See `GET /kernelspecs`. |
 | `workingDirectory` | string | Directory the kernel process starts in. Must exist. |
 
 Responses:
 
-- **200** — the session object: `{"sessionId", "status", "kernelType", "workingDirectory", "pid", "memoryBytes", "heartbeat", "options"}` (`options`: every create field it was started with, so a client reconnecting later can rebuild it). `status` is `starting` \| `ready` \| `stopped` \| `crashed`; `memoryBytes` is `null` when unavailable; `heartbeat` is `{"hasPong", "rttMs", "sinceLastPongMs", "misses"}` (see below) or `null` when the session has no client.
+- **200** — the session object: `{"sessionId", "status", "kernelType", "workingDirectory", "pid", "memoryBytes", "heartbeat", "executionState", "connections", "options"}` (`options`: every create field it was started with, so a client reconnecting later can rebuild it). `status` is `starting` \| `ready` \| `stopped` \| `crashed`; `executionState` is what the kernel last said (`starting` \| `idle` \| `busy` \| …) and `connections` how many clients are attached; `memoryBytes` is `null` when unavailable; `heartbeat` is `{"hasPong", "rttMs", "sinceLastPongMs", "misses"}` (see below) or `null` when the session has no client.
 - **400** — `{"error":"invalid JSON body"}`.
 - **500** — `{"error": …}`: no kernel executable for that `kernelType`; `workingDirectory does not exist or is not a directory: <path>`; the kernel failed to register (R not found, …).
 
@@ -103,13 +106,17 @@ Responses:
 
 The session object's `heartbeat` reports the supervisor's ping to the kernel's heartbeat channel: `hasPong` (false until the first ping is answered), `rttMs` (round trip of the last answered ping), `sinceLastPongMs` (age of that answer) and `misses` (consecutive unanswered pings; `0` is healthy). The kernel answers from a thread separate from the one running code, so it stays fresh while a cell runs; it is a liveness signal, not a "kernel is free" signal.
 
+### `GET /kernelspecs`
+
+`{"kernelspecs":[{"name", "displayName", "language", "kernelType", "usable", "problem"}, …]}`: what `kernelName` can be. The `kernel.json` files are read at each request, from the folders Jupyter looks in. `problem` says why one that is not `usable` is not (its program is missing, say).
+
 ### `DELETE /sessions/:id` — stop
 
 Sends the kernel a `shutdown_request` with `restart: false`, waits up to ~2 s for a clean exit, then force-kills, and removes the session. **200** `{"sessionId","status":"stopped"}`; **404** if unknown. A stopped session id is gone for good.
 
 ### `POST /sessions/:id/restart` — restart
 
-Optional body, same shape as create. **Without a body** the session's original options are reused; **with one** it replaces them *wholesale* — unset fields become empty, they are *not* merged with the old values. (`Session.restart(options)` in `lib/` does the merge for you before sending.) The old kernel gets `shutdown_request{restart:true}`; a new kernel starts under the **same session id**. **200** `{"sessionId","status":"ready"}`; **500** `{"error"}`.
+Optional body, same shape as create. **Without a body** (or with `{}`) the session's original options are reused; **with one** it replaces them *wholesale* — unset fields become empty, they are *not* merged with the old values. (`Session.restart(options)` in `lib/` does the merge for you before sending.) The old kernel gets `shutdown_request{restart:true}`; a new kernel starts under the **same session id**; meanwhile the session stays listed, as `starting`, and its clients stay connected. **200** `{"sessionId","status":"ready"}`; **500** `{"error"}`.
 
 ### `POST /shutdown` — stop the supervisor
 
@@ -121,11 +128,22 @@ A session is reported ready once the kernel has confirmed the supervisor's subsc
 
 ## 3. Themisto's WebSocket API
 
-Connect to `ws://127.0.0.1:<wsPort>/sessions/<sessionId>/messages?token=<token>` (see [Access](#access)). An unknown session id closes the socket with code **1008** (`unknown session`). At most one connection per session is relayed to at a time: the most recent one owns the kernel's output stream. All frames are JSON text, sent uncompressed (the server does not accept `permessage-deflate`: the client is on the same machine, and compressing a large message cost several times what sending it does).
+Connect to `ws://127.0.0.1:<wsPort>/sessions/<sessionId>/messages?token=<token>` (see [Access](#access)). An unknown session id closes the socket with code **1008** (`unknown session`). All frames are JSON text, sent uncompressed (the server does not accept `permessage-deflate`: the client is on the same machine, and compressing a large message cost several times what sending it does).
 
 **One WebSocket message may carry several frames**, separated by `
 ` (each frame is a single line of JSON; JSON text never contains a raw newline): split every message on `
-`. Each connection has its own sender thread and queue (`native/src/themisto/outbox.hpp`); what has queued up while the previous send went out is sent together, up to 1 MB per message, and the sender waits while more than 1 MB is still unsent. This keeps a kernel that outpaces the client (tens of thousands of messages a second) from stopping the connection from reading the client's requests. Nothing is dropped anywhere on the output path: the IOPub sockets have no high-water mark.
+`. Each connection has its own sender thread and queue (`native/src/themisto/outbox.hpp`); what has queued up while the previous send went out is sent together, up to 1 MB per message, and the sender waits while more than 1 MB is still unsent. This keeps a kernel that outpaces the client (tens of thousands of messages a second) from stopping the connection from reading the client's requests. Nothing is dropped on the way to a client that is connected: the IOPub sockets have no high-water mark. A client more than 512 MB behind (`--max-client-buffer-mb`) is disconnected with code **1013**.
+
+### Several clients
+
+Any number of clients can be connected to a session:
+
+- **Output** (iopub) goes to all of them, whoever ran the code.
+- **A reply**, and an `input_request`, goes to the one whose request it belongs to; when that one is gone, to all that are there (one may be the same user, reconnected).
+- **While none is connected**, what the kernel sends is kept, up to 64 MB (`--replay-buffer-mb`), the oldest dropped first. The next client gets it right after its `ready` frame, which says how many messages were `replayed` and how many `dropped`. What came before the first client ever connected is not kept.
+- **A restart or stop** by one of them is told to the others (`kernelRestarted`, `kernelExit`).
+
+A Jupyter client on `/api/kernels/<id>/channels` ([server mode](guides/server.md#the-jupyter-server-api)) counts as one of them, in Jupyter's own format.
 
 ### Client → Themisto
 
@@ -142,16 +160,17 @@ Connect to `ws://127.0.0.1:<wsPort>/sessions/<sessionId>/messages?token=<token>`
 | shell | `complete_request`, `inspect_request`, `is_complete_request`, `kernel_info_request`, `history_request`, `comm_info_request`, `comm_open`, `comm_msg`, `comm_close` |
 | control | `interrupt_request` |
 
-`execute_request` (own frame: it owns stdin/history semantics), `input_reply` (own frame) and `shutdown_request` (a lifecycle operation — a raw one would kill the kernel behind the supervisor's back; use `DELETE` / `restart`) are deliberately excluded. Malformed frames are ignored.
+`execute_request` (own frame: it owns stdin/history semantics), `input_reply` (own frame) and `shutdown_request` (a lifecycle operation — a raw one would kill the kernel behind the supervisor's back; use `DELETE` / `restart`) are deliberately excluded. A frame that is not JSON, or has no `id`, is ignored when it is malformed; one with an `id` is answered with `requestError`.
 
 ### Themisto → client
 
 | Frame | Fields | Meaning |
 |---|---|---|
-| `ready` | — | Sent right after the connection opens and the session is bound. |
+| `ready` | `replayed`, `dropped` (only when not both zero) | Sent right after the connection opens and the session is bound. See [Several clients](#several-clients). |
 | `message` | `channel`, `topic`, `msg_type`, `parent_msg_id`, `content` | Every kernel message on iopub, shell, control or stdin. `channel` is `"iopub"` \| `"shell"` \| `"control"` \| `"stdin"`. `parent_msg_id` is the `id` of the frame that caused it, which is how replies are correlated. |
-| `kernelExit` | `reason` | The kernel process died unexpectedly (`kernel process exited unexpectedly (process exited with code 0x…)`) or its heartbeat gave up. Never sent for a requested stop/restart. |
-| `requestError` | `id`, `error` | A `request` frame could not be sent: `'<type>' is not an allowed request on the '<channel>' channel`, or `session not found`. No reply will follow. |
+| `kernelExit` | `reason` | The kernel process died unexpectedly (`kernel process exited unexpectedly (process exited with code 0x…)`) or its heartbeat gave up. Also sent when a client, or `DELETE`, stopped the session (`the session was stopped`); the connection is then closed with code 1000. |
+| `kernelRestarted` | — | The session was restarted: a new kernel has taken the place of the old one, whose requests get no reply. The connection goes on. |
+| `requestError` | `id`, `error` | An `execute` or `request` frame could not be sent: `session not found`, `'<type>' is not an allowed request on the '<channel>' channel`, or `invalid <type> frame: …` (a field of the wrong type). No reply will follow. |
 | `log` | `level`, `message`, `data` | Handled by the TypeScript client (replayed through its logger); the native supervisor does not currently emit it. |
 
 Example — `complete_request` round trip:

@@ -63,6 +63,9 @@ The kernel binaries are looked up in this order: `$JOVIAN_NATIVE_DIR`; the insta
 | `execute()` exceeds its `timeout` (default **30 000 ms**; `0` = none) | Rejects with `Execution timed out after <n>ms`. The kernel is *not* interrupted — call `interrupt()` yourself if you want the code to stop. |
 | A kernel waits for `input()` / `readline()` | The execution's timeout is cleared while it waits, so a slow human cannot trip it. |
 | Session stopped, restarted, killed or crashed while an `execute()` is queued or running | Rejects with `Queue cleared`. |
+| Another client restarts the kernel | What was running or queued rejects with `The kernel was restarted by another client`, `'restarted'` is emitted, and the session goes on with the new kernel. |
+| Another client stops the session | As when the kernel ends: `'exit'` with the reason `the session was stopped`, and `execute()` rejects. |
+| The supervisor cannot send an `execute()` to the kernel (the session was stopped by another client, an option has the wrong type) | Rejects at once, with `session not found` or `invalid execute frame: …`. Executions queued behind it are still sent. |
 | More than `queueSize` (default **100**) executions queued | Rejects with `Execution queue is full`. |
 | Protocol requests (`complete()`, `kernelInfo()`, …) | Time out after **10 000 ms** by default (`session.request(…, { timeout })` to change), reject on an `error`/`aborted` reply, on a supervisor `requestError`, and with `Session stopped` / `Session process exited: …` / `Session is restarting` / `Session was killed` if the session goes away. |
 | `interrupt()` | Never rejects: resolves `false` if unacknowledged within its timeout (default 5 000 ms). |

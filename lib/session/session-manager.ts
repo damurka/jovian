@@ -160,6 +160,8 @@ type EnsureR = (request: EnsureRPackageRequest, options: EnsureRPackageOptions) 
 export class Session extends EventEmitter {
     private debugSeq = 0;
     private ws: WebSocket | undefined;
+    /** While restart() runs: it reconnects, and says so, itself. */
+    private restarting = false;
     // Public (not just for this class's own use): callers that need to
     // talk to the supervisor's HTTP API directly for something this class
     // doesn't itself expose (e.g. the playground's PID/memory-usage
@@ -401,6 +403,7 @@ export class Session extends EventEmitter {
         // while the restart is still in flight waits for the new connection
         // instead of racing the old (already-dead-or-dying) one.
         this.rejectPendingRequests(new Error('Session is restarting'));
+        this.restarting = true;
         this.dead = undefined;
         const shutdownReply = this.watchFor('shutdown_reply');
         this.readyPromise = (async () => {
@@ -422,7 +425,11 @@ export class Session extends EventEmitter {
             await this.connect();
         })();
 
-        await this.readyPromise;
+        try {
+            await this.readyPromise;
+        } finally {
+            this.restarting = false;
+        }
         this.logger.info(`Session ${this.info.sessionId} restarted`);
         this.emit('restarted');
     }
@@ -540,9 +547,24 @@ export class Session extends EventEmitter {
                 }
                 break;
 
+            case 'kernelRestarted':
+                // Asked for by another client of this session (this one's own restart() is on its way to a new
+                // connection by itself): what was running went with the old kernel.
+                if (!this.stopped && !this.restarting) {
+                    this.logger.info(`Session ${this.info.sessionId} was restarted by another client`);
+                    const reason = 'The kernel was restarted by another client';
+                    this.dead = undefined;
+                    this.queue.clear(reason);
+                    this.closeAllComms('kernel restarted');
+                    this.rejectPendingRequests(new Error(reason));
+                    this.emit('restarted');
+                }
+                break;
+
             case 'requestError': {
-                // The supervisor refused a request outright (unknown type
-                // for that channel, session gone) -- no reply will ever come.
+                // The supervisor refused a request or an execution outright
+                // (unknown type for that channel, invalid option, session
+                // gone) -- no reply will ever come.
                 const id = typeof frame.id === 'string' ? frame.id : '';
                 const error = new Error(typeof frame.error === 'string' ? frame.error : 'request rejected by the supervisor');
                 const pending = this.pendingRequests.get(id);
@@ -550,7 +572,7 @@ export class Session extends EventEmitter {
                     clearTimeout(pending.timer);
                     this.pendingRequests.delete(id);
                     pending.reject(error);
-                } else {
+                } else if (!this.queue.fail(id, error)) {
                     // Fire-and-forget (comm_*): nothing awaiting it.
                     this.emit('requestError', { id, error });
                 }
