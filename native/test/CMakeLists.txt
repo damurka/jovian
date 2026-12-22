@@ -57,6 +57,9 @@ add_library(themisto_core STATIC
     ${JOVIAN_SOURCE_DIR}/themisto/session_hub.hpp
     ${JOVIAN_SOURCE_DIR}/themisto/kernelspecs.cpp
     ${JOVIAN_SOURCE_DIR}/themisto/kernelspecs.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/runtimes.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/runtimes.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/this_machine.cpp
     ${JOVIAN_SOURCE_DIR}/themisto/auth.cpp
     ${JOVIAN_SOURCE_DIR}/themisto/auth.hpp
     ${JOVIAN_SOURCE_DIR}/themisto/contents.cpp
@@ -108,6 +111,13 @@ target_compile_features(server_test PRIVATE cxx_std_23)
 target_include_directories(server_test PRIVATE ${JOVIAN_INCLUDE_DIR} ${JOVIAN_SOURCE_DIR})
 target_link_libraries(server_test PRIVATE themisto_core GTest::gtest_main)
 add_test(NAME ServerTest COMMAND server_test)
+
+add_executable(runtimes_test themisto/runtimes_test.cpp)
+target_compile_features(runtimes_test PRIVATE cxx_std_23)
+target_include_directories(runtimes_test PRIVATE ${JOVIAN_INCLUDE_DIR} ${JOVIAN_SOURCE_DIR})
+target_link_libraries(runtimes_test PRIVATE themisto_core GTest::gtest_main)
+add_test(NAME RuntimesTest COMMAND runtimes_test)
+
 # Each test that needs a kernel starts a real R process (~0.7s locally,
 # several times that on a cold CI runner) and there are ~20 of them, so
 # the suite takes ~20s locally; 180s is a wide margin over that, not a

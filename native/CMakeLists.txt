@@ -144,6 +144,9 @@ set(THEMISTO_SOURCES
     ${JOVIAN_SOURCE_DIR}/themisto/client_connection.hpp
     ${JOVIAN_SOURCE_DIR}/themisto/kernelspecs.cpp
     ${JOVIAN_SOURCE_DIR}/themisto/kernelspecs.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/runtimes.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/runtimes.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/this_machine.cpp
     ${JOVIAN_SOURCE_DIR}/themisto/auth.cpp
     ${JOVIAN_SOURCE_DIR}/themisto/auth.hpp
     ${JOVIAN_SOURCE_DIR}/themisto/jupyterhub.cpp

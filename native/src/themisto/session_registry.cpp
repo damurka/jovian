@@ -276,12 +276,19 @@ namespace themisto
             options.kernelInterruptMode = spec->interruptMode;
             for (const auto& [name, value] : spec->env) options.kernelEnv.emplace(name, value); // the caller's win
         }
-        else
-        {
-            std::string& home = spec->kernelType == "r" ? options.rHome : spec->kernelType == "python" ? options.pythonHome : options.stataHome;
-            if (home.empty()) home = spec->home;
-        }
         return true;
+    }
+
+    void SessionRegistry::findMissingRuntimes(SessionOptions& options)
+    {
+        auto find = [this](std::string& home, RuntimeKind kind) {
+            if (!home.empty()) return;
+            if (auto installation = m_kernelSpecs.runtime(kind)) home = installation->home;
+        };
+        if (options.kernelType == "r" || options.kernelType == "ark") find(options.rHome, RuntimeKind::R);
+        if (options.kernelType == "python") find(options.pythonHome, RuntimeKind::Python);
+        if (options.kernelType == "stata") find(options.stataHome, RuntimeKind::Stata);
+        if (options.kernelType == "ark" && options.arkPath.empty() && !m_kernelExePaths.count("ark")) options.arkPath = findArk();
     }
 
     std::string SessionRegistry::createSessionWithId(const std::string& id, SessionOptions options, std::string& error,
@@ -292,8 +299,10 @@ namespace themisto
             return std::string();
         }
 
+        findMissingRuntimes(options);
+
         // Ark (Posit's R kernel) is not shipped with Jovian: its executable
-        // comes with the request (arkPath), or from --ark-exe.
+        // comes with the request (arkPath), or is found.
         std::string kernelExePath;
         if (options.kernelType == "jupyter")
         {

@@ -382,6 +382,12 @@ namespace themisto
             sendJson(res, 200, { { "kernelspecs", list } });
         });
 
+        m_server.Get(m_route + "runtimes/([a-z]+)", [this](const httplib::Request& req, httplib::Response& res) {
+            const auto found = findInstalled(req.matches[1], req.get_param_value("home"), req.get_param_value("minVersion"));
+            if (found) sendJson(res, 200, *found);
+            else sendJson(res, 404, { { "error", "ask for r, python, stata, ark or jupyter" } });
+        });
+
         m_server.Post(m_route + "sessions", [this](const httplib::Request& req, httplib::Response& res) {
             json body = json::object();
             try

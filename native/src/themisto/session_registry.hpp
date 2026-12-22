@@ -254,6 +254,9 @@ namespace themisto
                                         std::shared_ptr<SessionHub> hub);
         // Fills in what options.kernelName stands for; false (and `error`) when there is no such kernel.
         bool resolveKernelName(SessionOptions& options, std::string& error);
+        // Fills in the R, Python, Stata or Ark a session needs and did not name. What isn't found stays empty: the
+        // kernel says what it could not find.
+        void findMissingRuntimes(SessionOptions& options);
         // Interrupts the process of a kernel that takes a signal, and answers `requestHeader` for it.
         void interruptBySignal(Session& session, const json& requestHeader);
 

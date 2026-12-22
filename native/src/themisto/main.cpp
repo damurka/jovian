@@ -36,6 +36,7 @@
 #include "auth.hpp"
 #include "http_api.hpp"
 #include "jupyterhub.hpp"
+#include "kernelspecs.hpp"
 #include "session_registry.hpp"
 #include "ws_relay.hpp"
 
@@ -198,6 +199,21 @@ int main(int argc, char* argv[])
             return 1;
         }
         std::cout << themisto::hashPassword(password) << std::endl;
+        return 0;
+    }
+
+    // --find r|python|stata|ark|jupyter [--home=PATH] [--min-version=X]: prints
+    // what is installed as one line of JSON, without starting a supervisor
+    // (lib/session/runtimes.ts asks this way). GET /runtimes/<what> answers the same.
+    if (args.count("find"))
+    {
+        const auto found = themisto::findInstalled(args["find"], args["home"], args["min-version"]);
+        if (!found)
+        {
+            std::cerr << "[themisto] FATAL: --find takes r, python, stata, ark or jupyter" << std::endl;
+            return 1;
+        }
+        std::cout << found->dump(-1, ' ', false, adrastea::json::error_handler_t::replace) << std::endl;
         return 0;
     }
 

@@ -2,9 +2,9 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <set>
 #include <sstream>
@@ -52,75 +52,14 @@ namespace themisto
 
         bool isFile(const fs::path& path)
         {
+#ifdef _WIN32
+            // Not std::filesystem, for which Windows' app execution aliases (WindowsApps/py.exe) don't exist
+            const DWORD attributes = GetFileAttributesW(path.c_str());
+            return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+#else
             std::error_code ec;
             return fs::is_regular_file(path, ec);
-        }
-
-        bool isDirectory(const fs::path& path)
-        {
-            std::error_code ec;
-            return fs::is_directory(path, ec);
-        }
-
-        // The lines a program prints (its errors are not wanted). `executable` is a full path: never a bare
-        // name, which the shell would also look for in the current directory.
-        std::vector<std::string> linesOf(const fs::path& executable, const std::string& arguments)
-        {
-#ifdef _WIN32
-            const std::string command = "\"\"" + executable.string() + "\" " + arguments + " 2>nul\"";
-            FILE* pipe = _popen(command.c_str(), "r");
-#else
-            const std::string command = "'" + executable.string() + "' " + arguments + " 2>/dev/null";
-            FILE* pipe = popen(command.c_str(), "r");
 #endif
-            if (!pipe) return {};
-            std::string output;
-            char buffer[512];
-            while (std::fgets(buffer, sizeof(buffer), pipe)) output += buffer;
-#ifdef _WIN32
-            _pclose(pipe);
-#else
-            pclose(pipe);
-#endif
-            output.erase(std::remove(output.begin(), output.end(), '\r'), output.end());
-            return split(output, '\n');
-        }
-
-        // The R to run: $R_HOME, the one on PATH, or (Windows) the one its installer recorded.
-        std::string findRHome()
-        {
-            if (const std::string fromEnv = env("R_HOME"); !fromEnv.empty()) return fromEnv;
-#ifdef _WIN32
-            if (auto executable = findOnPath("R.exe"))
-            {
-                // <home>/bin/R.exe or <home>/bin/x64/R.exe
-                fs::path bin = executable->parent_path();
-                if (lower(bin.filename().string()) == "x64") bin = bin.parent_path();
-                if (isFile(bin / "x64" / "R.dll")) return bin.parent_path().string();
-            }
-            for (HKEY hive : { HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER })
-            {
-                char home[MAX_PATH * 4] = {};
-                DWORD size = sizeof(home);
-                if (RegGetValueA(hive, "SOFTWARE\\R-core\\R", "InstallPath", RRF_RT_REG_SZ, nullptr, home, &size) == ERROR_SUCCESS &&
-                    isFile(fs::path(home) / "bin" / "x64" / "R.dll"))
-                {
-                    return home;
-                }
-            }
-            return "";
-#else
-            auto executable = findOnPath("R");
-            if (!executable) return "";
-            auto lines = linesOf(*executable, "RHOME");
-            return !lines.empty() && isDirectory(lines.front()) ? lines.front() : "";
-#endif
-        }
-
-        std::string findStataHome()
-        {
-            const std::string fromEnv = env("STATA_HOME");
-            return isDirectory(fromEnv) ? fromEnv : "";
         }
     }
 
@@ -240,53 +179,62 @@ namespace themisto
 
     KernelSpecs::KernelSpecs(std::vector<std::string> jovianKernels) : m_jovianKernels(std::move(jovianKernels)) {}
 
-    void KernelSpecs::probe()
+    std::optional<Installation> KernelSpecs::runtime(RuntimeKind kind)
     {
-        if (m_probed) return;
-        m_probed = true;
+        Found& found = m_found[static_cast<std::size_t>(kind)];
+        std::lock_guard<std::mutex> lock(found.mutex);
+        if (found.installation) return found.installation;
+        auto installation = defaultInstallation(kind);
+        // With none, or one that can't be used, the next session looks again: it may be installed by then.
+        if (installation && installation->usable) found.installation = installation;
+        return installation;
+    }
 
-        // The first Python that answers (Windows' python3.exe may only be a link to the Store): its installation
-        // (base_prefix, for the Python kernel) and its environment (prefix, for the kernelspecs installed in it).
-        std::string pythonHome = env("PYTHONHOME");
-        for (const char* name : { "python3", "python" })
+    std::string KernelSpecs::pythonPrefix()
+    {
+        std::lock_guard<std::mutex> lock(m_prefixMutex);
+        if (m_pythonPrefix.empty())
         {
-            auto executable = findOnPath(name);
-            if (!executable) continue;
-            auto lines = linesOf(*executable, "-c \"import sys;print(sys.base_prefix);print(sys.prefix)\"");
-            if (lines.size() < 2 || !isDirectory(lines[0])) continue;
-            if (pythonHome.empty()) pythonHome = lines[0];
-            m_pythonPrefix = lines[1];
-            break;
+            if (auto python = pythonOnPath()) m_pythonPrefix = python->prefix;
         }
-
-        for (const std::string& type : m_jovianKernels)
-        {
-            const std::string home = type == "r" ? findRHome() : type == "python" ? pythonHome : type == "stata" ? findStataHome() : "";
-            if (!home.empty()) m_homes[type] = home;
-        }
+        return m_pythonPrefix;
     }
 
     std::vector<KernelSpec> KernelSpecs::list()
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        probe();
-        std::vector<KernelSpec> specs;
-        auto jovian = [&](const char* type, const char* name, const char* displayName, const char* language) {
-            auto home = m_homes.find(type);
-            if (home == m_homes.end()) return;
-            KernelSpec spec;
-            spec.name = name;
-            spec.displayName = displayName;
-            spec.language = language;
-            spec.kernelType = type;
-            spec.interruptMode = "message";
-            spec.home = home->second;
-            specs.push_back(std::move(spec));
+        struct Own
+        {
+            const char* type;
+            const char* name;
+            const char* displayName;
+            const char* language;
         };
-        jovian("r", "jovian-r", "R (Jovian)", "R");
-        jovian("python", "jovian-python", "Python (Jovian)", "python");
-        jovian("stata", "jovian-stata", "Stata (Jovian)", "stata");
-        for (KernelSpec& spec : readKernelSpecs(jupyterKernelDirs(m_pythonPrefix)))
+        std::vector<std::pair<Own, std::future<std::optional<Installation>>>> own;
+        for (const Own& kernel : { Own{ "r", "jovian-r", "R (Jovian)", "R" }, Own{ "python", "jovian-python", "Python (Jovian)", "python" },
+                                   Own{ "stata", "jovian-stata", "Stata (Jovian)", "stata" } })
+        {
+            if (std::find(m_jovianKernels.begin(), m_jovianKernels.end(), kernel.type) == m_jovianKernels.end()) continue;
+            own.emplace_back(kernel, std::async(std::launch::async, [this, kind = *runtimeKind(kernel.type)] { return runtime(kind); }));
+        }
+        std::string prefix = pythonPrefix();
+
+        std::vector<KernelSpec> specs;
+        for (auto& [kernel, search] : own)
+        {
+            const auto installation = search.get();
+            if (!installation) continue;
+            if (prefix.empty()) prefix = installation->prefix; // no Python on PATH: the one a session gets
+            KernelSpec spec;
+            spec.name = kernel.name;
+            spec.displayName = kernel.displayName;
+            spec.language = kernel.language;
+            spec.kernelType = kernel.type;
+            spec.interruptMode = "message";
+            spec.usable = installation->usable;
+            spec.problem = installation->problem;
+            specs.push_back(std::move(spec));
+        }
+        for (KernelSpec& spec : readKernelSpecs(jupyterKernelDirs(prefix)))
         {
             const bool taken = std::any_of(specs.begin(), specs.end(), [&](const KernelSpec& other) { return other.name == spec.name; });
             if (!taken) specs.push_back(std::move(spec));
@@ -313,5 +261,28 @@ namespace themisto
             if (first.empty()) first = spec.name;
         }
         return first;
+    }
+
+    std::optional<json> findInstalled(const std::string& what, const std::string& home, const std::string& minVersion)
+    {
+        if (auto kind = runtimeKind(what)) return findRuntimes(*kind, home, minVersion);
+        if (what == "ark")
+        {
+            const std::string path = findArk();
+            return json{ { "kind", what }, { "path", path.empty() ? json(nullptr) : json(path) } };
+        }
+        if (what == "jupyter")
+        {
+            json kernels = json::array();
+            for (const KernelSpec& spec : readKernelSpecs(jupyterKernelDirs()))
+            {
+                json kernel = { { "name", spec.name }, { "displayName", spec.displayName }, { "language", spec.language }, { "argv", spec.argv },
+                                { "env", spec.env }, { "interruptMode", spec.interruptMode }, { "resourceDir", spec.resourceDir.string() }, { "usable", spec.usable } };
+                if (!spec.problem.empty()) kernel["problem"] = spec.problem;
+                kernels.push_back(std::move(kernel));
+            }
+            return json{ { "kind", what }, { "kernels", std::move(kernels) } };
+        }
+        return std::nullopt;
     }
 }

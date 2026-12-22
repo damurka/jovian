@@ -1,6 +1,7 @@
 #ifndef THEMISTO_KERNELSPECS_HPP
 #define THEMISTO_KERNELSPECS_HPP
 
+#include <array>
 #include <filesystem>
 #include <map>
 #include <mutex>
@@ -9,6 +10,8 @@
 #include <vector>
 
 #include "adrastea/json.hpp"
+
+#include "runtimes.hpp"
 
 namespace themisto
 {
@@ -30,9 +33,6 @@ namespace themisto
         // Its folder (logos, kernel.js); empty for Jovian's own.
         std::filesystem::path resourceDir;
 
-        // Jovian's own: the R, Python or Stata installation it runs.
-        std::string home;
-
         // Whether it can be started; `problem` says why not.
         bool usable = true;
         std::string problem;
@@ -50,8 +50,13 @@ namespace themisto
     // The first `command` on PATH (with PATHEXT on Windows); an absolute path if it exists.
     std::optional<std::filesystem::path> findOnPath(const std::string& command);
 
-    // What this machine can run. Asks for the installed R, Python and Stata
-    // once; reads the kernel.json files each time, so that a kernel installed
+    // What a client asks this machine for, by name: "r", "python", "stata"
+    // (see findRuntimes()), "ark" ({"path"}) or "jupyter" ({"kernels"}, those
+    // outside any Python environment). Nothing for any other name.
+    std::optional<adrastea::json> findInstalled(const std::string& what, const std::string& home, const std::string& minVersion);
+
+    // What this machine can run. The R, Python and Stata found are remembered;
+    // the kernel.json files are read each time, so that a kernel installed
     // meanwhile is found.
     class KernelSpecs
     {
@@ -64,14 +69,23 @@ namespace themisto
         // What a client that names no kernel gets: "python3" if there is one, else the first usable.
         std::string defaultName(const std::vector<KernelSpec>& specs) const;
 
+        // The R, Python or Stata of a session that names none (see defaultInstallation()).
+        std::optional<Installation> runtime(RuntimeKind kind);
+
     private:
-        void probe();
+        // The environment of the Python on PATH, where kernelspecs are installed too.
+        std::string pythonPrefix();
+
+        struct Found
+        {
+            std::mutex mutex;
+            std::optional<Installation> installation;
+        };
 
         std::vector<std::string> m_jovianKernels;
-        std::mutex m_mutex;
-        bool m_probed = false;
+        std::array<Found, 3> m_found; // by RuntimeKind
+        std::mutex m_prefixMutex;
         std::string m_pythonPrefix;
-        std::map<std::string, std::string> m_homes; // kernelType -> installation
     };
 }
 

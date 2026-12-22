@@ -108,7 +108,13 @@ const libraries = await readRLibraries(r.home);
 
 - **`source`** — how it was found: `setting` (findRuntime's `home`), `env` (`R_HOME`, `PYTHONHOME`, `STATA_HOME`), `path`, `registry` (Windows), `launcher` (Windows `py`), `folder` (a usual install location).
 - **`usable`** — whether Jovian's kernel can run it. A Python without its shared library (`python3XY.dll`, `libpython3.X.so` / `.dylib`) can't be embedded by the Python kernel; a Stata without `stata.lic` won't start. `problem` says why, for people.
-- **Order** — R: `$R_HOME`, `R RHOME`, the registry, the usual folders.
+- **Order** — R: `$R_HOME`, `R RHOME`, the registry, the usual folders. Python: `$PYTHONHOME`, the `py` launcher's default (Windows), `python3` / `python` on PATH, pyenv's and conda's, the others the launcher knows. Stata: licensed, then newest.
+
+The search is Themisto's, so a client in any language gets the same answers: from `GET /runtimes/r`, `/runtimes/python` or `/runtimes/stata` of a running supervisor ([Protocol](../protocol.md#get-runtimeswhat)), or without one:
+
+```bash
+themisto --find python --min-version=3.10
+```
 
 ### Installing R packages
 

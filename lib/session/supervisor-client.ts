@@ -1,10 +1,10 @@
 import { spawn, type ChildProcess } from 'child_process';
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'fs';
 import { createInterface } from 'readline';
-import { dirname, join } from 'path';
+import { dirname } from 'path';
 import type { EngineOptions, SessionStatusInfo } from '../types/index.js';
 import { Logger } from '../utils/logger.js';
-import { ensureExecutable, locateNativeDirectory } from './native-paths.js';
+import { supervisorExecutable } from './native-paths.js';
 
 /** Kernel output lines worth attaching to an error. */
 const NOTABLE_OUTPUT = /error|fatal|warning|failed|cannot|not found|no such/i;
@@ -263,7 +263,7 @@ export class SupervisorClient {
 
     private spawnSupervisor(): Promise<SupervisorEndpoint> {
         return new Promise((resolve, reject) => {
-            const exePath = resolveSupervisorExecutable();
+            const exePath = supervisorExecutable();
             this.logger.debug(`Spawning supervisor process from: ${exePath}`);
 
             const args = this.persistent ? ['--idle-shutdown-minutes', String(this.persistent.idleShutdownMinutes)] : [];
@@ -443,15 +443,4 @@ export class SupervisorClient {
             this.child.kill();
         }
     }
-}
-
-// Finds the supervisor binary: JOVIAN_NATIVE_DIR, else the installed
-// @scope/jovian-<os>-<cpu> package, else a source checkout's
-// dist/native/Release (see native-paths.ts).
-function resolveSupervisorExecutable(): string {
-    const { dir } = locateNativeDirectory();
-    // Electron keeps native files outside the asar archive.
-    const nativeDir = dir.replace(/\bnode_modules\.asar\b/, 'node_modules.asar.unpacked');
-    ensureExecutable(nativeDir);
-    return join(nativeDir, process.platform === 'win32' ? 'themisto.exe' : 'themisto');
 }

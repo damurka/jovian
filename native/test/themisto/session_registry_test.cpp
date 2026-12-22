@@ -494,13 +494,14 @@ TEST(SessionRegistryEmptyStateTest, CreateSessionFailsFastWhenTheKernelProcessDi
     //
     // No R installation needed here (unlike SessionRegistryTest's fixture):
     // this doesn't need R to be present, it needs it to be absent/
-    // misconfigured -- an empty rHome is enough to reproduce elara's own
+    // misconfigured -- an rHome that is not there is enough to reproduce elara's own
     // fast-exit path regardless of what's actually installed on the machine
     // running this test.
     auto* registry = new SessionRegistry({ { "r", ELARA_TEST_KERNEL_EXE } }, "127.0.0.1");
     registry->startRegistrationListener();
 
-    SessionOptions options; // rHome left empty deliberately
+    SessionOptions options;
+    options.rHome = "no-such-r"; // (left empty, the installed R would be found)
     std::string error;
 
     auto start = std::chrono::steady_clock::now();

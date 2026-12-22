@@ -94,6 +94,8 @@ Request body (every field optional; unset means "empty"):
 | `kernelName` | string | A kernel by name, in place of all the fields above: an installed Jupyter kernel's folder name (`python3`, `ir`), or `jovian-r`, `jovian-python`, `jovian-stata`. See `GET /kernelspecs`. |
 | `workingDirectory` | string | Directory the kernel process starts in. Must exist. |
 
+`rHome`, `pythonHome`, `stataHome` and `arkPath` are found when left out: `$R_HOME`, `$PYTHONHOME`, `$STATA_HOME` or `$ARK_PATH`, else as `GET /runtimes/:what` finds them. What was found is remembered.
+
 Responses:
 
 - **200** — the session object: `{"sessionId", "status", "kernelType", "workingDirectory", "pid", "memoryBytes", "heartbeat", "executionState", "connections", "options"}` (`options`: every create field it was started with, so a client reconnecting later can rebuild it). `status` is `starting` \| `ready` \| `stopped` \| `crashed`; `executionState` is what the kernel last said (`starting` \| `idle` \| `busy` \| …) and `connections` how many clients are attached; `memoryBytes` is `null` when unavailable; `heartbeat` is `{"hasPong", "rttMs", "sinceLastPongMs", "misses"}` (see below) or `null` when the session has no client.
@@ -109,6 +111,15 @@ The session object's `heartbeat` reports the supervisor's ping to the kernel's h
 ### `GET /kernelspecs`
 
 `{"kernelspecs":[{"name", "displayName", "language", "kernelType", "usable", "problem"}, …]}`: what `kernelName` can be. The `kernel.json` files are read at each request, from the folders Jupyter looks in. `problem` says why one that is not `usable` is not (its program is missing, say).
+
+### `GET /runtimes/:what`
+
+What is installed on the supervisor's machine, searched for at each request. `themisto --find <what> [--home=PATH] [--min-version=X]` prints the same without starting a supervisor.
+
+- **`r`, `python`, `stata`** — `{"kind", "installations":[{"home", "label", "source", "usable", "version"?, "problem"?, "executable"?, "editions"?, "licensed"?}, …], "chosen"}`. `chosen` is the installation to use, with `meetsMinimum`: the first that is usable and at least `?minVersion=`, else the first; `null` when there is none. With `?home=` it is the one at that path, or `null`, and `installations` is left out. The fields are described in [Environments](guides/environments.md#choosing-at-runtime).
+- **`ark`** — `{"kind", "path"}`, `path` being `null` when there is none.
+- **`jupyter`** — `{"kind", "kernels":[{"name", "displayName", "language", "argv", "env", "interruptMode", "resourceDir", "usable", "problem"?}, …]}`.
+- **404** for anything else.
 
 ### `DELETE /sessions/:id` — stop
 

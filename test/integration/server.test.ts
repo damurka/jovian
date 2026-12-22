@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { canRun, jupyterPath, Socket, Themisto, temporaryFolder, THEMISTO, TOKEN } from './themisto.ts';
+import { canRun, jupyterPath, R_HOME, Socket, Themisto, temporaryFolder, THEMISTO, TOKEN } from './themisto.ts';
 
 const skip = !canRun && 'themisto, elara or R is missing';
 
@@ -33,6 +33,36 @@ test('it does not start more open than was meant', { skip }, () => {
     refused(['--allow-origin', 'example.com'], {}, /not an origin/);
     refused(['--port', '0'], { THEMISTO_PASSWORD_HASH: 'my password' }, /--hash-password/);
     refused(['--jupyterhub'], {}, /JUPYTERHUB_API_TOKEN/);
+});
+
+test('finding what is installed', { skip }, async (t) => {
+    const folder = jupyterPath();
+    const env = { ...process.env, R_HOME: '', JUPYTER_PATH: folder };
+    const find = (...args: string[]) => JSON.parse(spawnSync(THEMISTO, ['--find', ...args], { env, encoding: 'utf8', timeout: 60_000 }).stdout);
+
+    await t.test('from the command line, with no supervisor', () => {
+        const found = find('r');
+        assert.ok(found.installations.length > 0 && found.chosen.usable, JSON.stringify(found));
+        assert.strictEqual(find('r', `--home=${folder}`).chosen, null);
+        assert.strictEqual(find('r', `--home=${R_HOME}`, '--min-version=99').chosen.meetsMinimum, false);
+        const kernel = find('jupyter').kernels.find((k: { name: string }) => k.name === 'test-r');
+        assert.strictEqual(kernel.usable, true);
+        assert.strictEqual(kernel.resourceDir, join(folder, 'kernels', 'test-r'));
+        assert.strictEqual(spawnSync(THEMISTO, ['--find', 'julia'], { encoding: 'utf8', timeout: 20_000 }).status, 1);
+    });
+
+    await t.test('from a running one, which also finds the R of a session that names none', async () => {
+        const server = await Themisto.start([], { R_HOME: '' });
+        t.after(() => server.stop());
+        assert.deepStrictEqual(await (await server.fetch('/runtimes/r')).json(), find('r'));
+        assert.strictEqual((await (await server.fetch(`/runtimes/r?home=${encodeURIComponent(R_HOME!)}`)).json()).chosen.source, 'setting');
+        assert.strictEqual((await server.fetch('/runtimes/julia')).status, 404);
+        assert.strictEqual((await server.fetch('/runtimes/r', { token: '' })).status, 401);
+        const created = await server.fetch('/sessions', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+        const session = await created.json();
+        assert.strictEqual(created.status, 200, JSON.stringify(session));
+        assert.strictEqual(session.options.rHome, find('r').chosen.home);
+    });
 });
 
 test('logging in with a password', { skip }, async (t) => {
