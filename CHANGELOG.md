@@ -36,6 +36,7 @@ Versions come from tags (`docs/releasing.md`); the newest is first.
 - **On Linux and macOS, stopping Themisto with a signal** (Ctrl+C, `kill`, systemd, Docker, JupyterHub) stops its kernels first, properly; they used to be left running. On Linux they also end when Themisto is killed, as they do on Windows.
 - **On Linux and macOS, kernels and installs no longer inherit the supervisor's sockets:** a connection it closed could stay open, its client waiting, for as long as a kernel started since was running.
 - The supervisor tries another port when the one it chose for its WebSockets is taken in the meantime; it used to fail to start.
+- On Linux and macOS, starting an R session no longer changes the supervisor's own `PATH`, which could crash it when another request read the environment at that moment.
 - A supervisor told to stop when idle (`persistent`) no longer stops while a kernel is at work.
 - A restarting session stays listed, instead of being gone for a moment.
 - **Stopping a session takes about 30 ms instead of 115:** the supervisor notices at once that the kernel has ended, and its heartbeat no longer sleeps through being told to stop.

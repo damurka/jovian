@@ -63,11 +63,25 @@ Playground tests are separate: `npm --prefix tools/playground test`.
 
 `npm test` (`scripts/test.js`) runs the native stage (with OpenCppCoverage if installed on Windows, otherwise plain `ctest`), then the two Node stages (`--test-force-exit`) through a wrapper that force-kills `node --test` after **20 minutes** — a backstop against a hung run, far above the couple of minutes the integration suite takes, so `npm test` is a valid one-shot check. The stages can also be run on their own: `npm run test:unit` and `npm run test:integration`.
 
+### Data races (ThreadSanitizer, Linux)
+
+ThreadSanitizer only knows of the locks and atomics in code built with it, so the libraries are built with it too, by the triplet `x64-linux-tsan` (`vcpkg-triplets/`); otherwise it reports races inside ZeroMQ and ixwebsocket that aren't there. Only Themisto is checked, not the kernels:
+
+```sh
+cmake -S . -B dist/tsan -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+  -DVCPKG_OVERLAY_TRIPLETS="$PWD/vcpkg-triplets" -DVCPKG_TARGET_TRIPLET=x64-linux-tsan \
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
+  -DJOVIAN_BUILD_ELARA=OFF -DJOVIAN_BUILD_CARPO=OFF -DJOVIAN_BUILD_CALLISTO=OFF
+cmake --build dist/tsan --target themisto     # dist/native/RelWithDebInfo/themisto
+```
+
+Put that `themisto` in place of the one in `dist/native/Release` (in a copy of the tree), and run the integration tests with `TSAN_OPTIONS="suppressions=$PWD/native/test/tsan.supp log_path=/tmp/tsan exitcode=0"`. Each process with something to report writes `/tmp/tsan.<pid>`; there should be none. `tsan.supp` has the one known false alarm, in libstdc++.
+
 ### Gotchas
 
 - **The TypeScript tests import the compiled library from `dist/lib`.** After changing `lib/`, run `npm run build:lib` first, or you are testing stale code.
 - **Windows will not overwrite a running `.exe`.** A leftover `themisto.exe` / `elara.exe` / `carpo.exe` / `callisto.exe` (a crashed test run, a playground left open) makes the next native build fail at link time (`LNK1104`) and can silently slow or hang later runs. Kernels are put in a job object that dies with Themisto, but a supervisor that outlives its test runner still keeps them. Check with `tasklist | findstr /i "themisto elara carpo"` and kill strays before building. To run something while rebuilding, point `JOVIAN_NATIVE_DIR` at a *copy* of `dist/native/Release`.
-- **Linux (Ubuntu/Debian).** The suites were run on Ubuntu 26.04 under WSL (native 12/12, unit, integration). What that setup needed: `cmake ninja-build uuid-dev r-base-dev python3-venv` from apt (`python3-venv` is for CarpoTest's venv test); the **official Node** from nodejs.org, because the distribution's Node has no TypeScript type stripping (`ERR_UNKNOWN_FILE_EXTENSION` on `.ts`); and `hera`'s dependencies from CRAN in a private `R_LIBS_USER` with `R_LIBS_SITE=/nonexistent`, since the apt `r-cran-*` packages fail to load (`undefined symbol: SETLENGTH`, built for a different R ABI). Export those two variables in the shell that runs `ctest` and the Node tests so the kernel processes inherit them. Build in the WSL filesystem (rsync the tree), not under `/mnt/c`. macOS is covered only by CI.
+- **Linux (Ubuntu/Debian).** The suites were run on Ubuntu 26.04 under WSL (native 12/12, unit, integration). What that setup needed: `cmake ninja-build uuid-dev r-base-dev python3-venv` from apt (`python3-venv` is for the integration tests that install Python packages); the **official Node** from nodejs.org, because the distribution's Node has no TypeScript type stripping (`ERR_UNKNOWN_FILE_EXTENSION` on `.ts`); and `hera`'s dependencies from CRAN in a private `R_LIBS_USER` with `R_LIBS_SITE=/nonexistent`, since the apt `r-cran-*` packages fail to load (`undefined symbol: SETLENGTH`, built for a different R ABI). Export those two variables in the shell that runs `ctest` and the Node tests so the kernel processes inherit them. Build in the WSL filesystem (rsync the tree), not under `/mnt/c`. macOS is covered only by CI.
 - **A test that holds a mutex its own `onMessage` callback needs, while calling `stopSession()`, deadlocks:** the supervisor's poll thread now keeps relaying (the kernel's `shutdown_reply`) during the stop. Scope such locks.
 - **Every real-kernel test starts a process** (~0.7 s locally, more on cold CI runners) — keep the number of sessions per test small.
 - `execute()` rejections and `'error'` events: tests that create a `Session` must attach an `'error'` listener or the Node process dies (see [API](api/README.md#events)).

@@ -38,7 +38,11 @@ namespace themisto
         // Session creation is already serialized on m_registrationMutex, so
         // mutating this process's own PATH here and leaving it prepended is
         // safe -- no concurrent createSessionWithId() can observe a
-        // different rPath mid-spawn.
+        // different rPath mid-spawn. (Other threads may read it meanwhile, which
+        // Windows allows. Elsewhere a setenv() while another thread is in
+        // getenv() can crash, and there is no need: R's libraries are found
+        // through LD_LIBRARY_PATH, set in the child, kernel_process.cpp.)
+#ifdef _WIN32
         void ensureRBinOnPath(const std::string& rHome, const std::string& rPath)
         {
             std::string rBinDir = !rPath.empty() ? rPath : (!rHome.empty() ? rHome + "/bin/x64" : std::string());
@@ -51,7 +55,6 @@ namespace themisto
                 if (c == '/') c = '\\';
             }
 
-#ifdef _WIN32
             char currentPath[32768] = { 0 };
             GetEnvironmentVariableA("PATH", currentPath, sizeof(currentPath));
             std::string path(currentPath);
@@ -61,17 +64,10 @@ namespace themisto
             }
             std::string newPath = rBinDir + ";" + path;
             SetEnvironmentVariableA("PATH", newPath.c_str());
-#else
-            const char* currentPath = std::getenv("PATH");
-            std::string path = currentPath ? currentPath : "";
-            if (path.find(rBinDir) != std::string::npos)
-            {
-                return;
-            }
-            std::string newPath = rBinDir + ":" + path;
-            setenv("PATH", newPath.c_str(), 1);
-#endif
         }
+#else
+        void ensureRBinOnPath(const std::string&, const std::string&) {}
+#endif
     }
 
     namespace
@@ -467,7 +463,8 @@ namespace themisto
             error = "the supervisor is stopping";
             return std::string();
         }
-        if (m_warmKernels && options.role == SessionRole::User && options.app.empty())
+        // (the role first: m_warmKernels' own thread comes here too, while m_warmKernels is being set or reset)
+        if (options.role == SessionRole::User && options.app.empty() && m_warmKernels)
         {
             SessionOptions resolved = options;
             const std::string warm = resolve(resolved) ? m_warmKernels->take(resolved, cancelled) : "";
