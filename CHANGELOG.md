@@ -29,6 +29,10 @@ Versions come from tags (`docs/releasing.md`); the newest is first.
 - **History on disk** (`history`, `--history-dir`), for sessions that are gone: `manager.savedHistories()`. Off by default.
 - **The list of variables is remembered** until something runs, so asking again costs the kernel nothing.
 - **JupyterHub** (`--jupyterhub`): Themisto as a hub user's server, with the hub's login.
+- **An installed kernel (`kernelName`, `kernelType: 'jupyter'`) that asks for input in its first cells is heard.** About one new session in four could wait for ever at `readline()` or `input()`. A session is now ready once the kernel can reach it, up to 30 seconds, instead of half a second after it was started.
+- An installed kernel that ends while it starts, as when another program took one of the ports chosen for it, is started again on other ports, twice at most. If it still ends, creating the session is an error that says so, instead of a session with a dead kernel.
+- A client that is gone or stuck, and never answers when its session ends, no longer keeps memory and threads of the supervisor's for minutes.
+- A request whose JSON has a field of the wrong type is answered with 400 and the reason, not an empty 500.
 - **On Linux and macOS, stopping Themisto with a signal** (Ctrl+C, `kill`, systemd, Docker, JupyterHub) stops its kernels first, properly; they used to be left running. On Linux they also end when Themisto is killed, as they do on Windows.
 - **On Linux and macOS, kernels and installs no longer inherit the supervisor's sockets:** a connection it closed could stay open, its client waiting, for as long as a kernel started since was running.
 - The supervisor tries another port when the one it chose for its WebSockets is taken in the meantime; it used to fail to start.

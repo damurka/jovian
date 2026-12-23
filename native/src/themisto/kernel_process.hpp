@@ -119,7 +119,10 @@ namespace themisto
         // positive reap, whether just now or previously cached), 0 (still
         // running -- only possible with WNOHANG and no cached reap yet),
         // or -1 (error).
+        // From any thread; the answer is there as soon as m_reaped is set.
         pid_t waitpidCached(int options) const;
+        // Only while the process has not been waited for: its id may be another's afterwards.
+        bool signalIfAlive(int signal);
 #endif
 
         KernelProcessOptions m_options;
@@ -139,6 +142,7 @@ namespace themisto
 #else
         int m_processId = -1;
         int m_stdoutFd = -1;
+        mutable std::mutex m_reapMutex; // for the two below
         mutable bool m_reaped = false;
         mutable int m_exitStatus = 0;
 #endif

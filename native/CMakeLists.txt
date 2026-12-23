@@ -132,6 +132,7 @@ set(THEMISTO_SOURCES
     ${JOVIAN_SOURCE_DIR}/themisto/kernel_process.hpp
     ${JOVIAN_SOURCE_DIR}/themisto/http_api.cpp
     ${JOVIAN_SOURCE_DIR}/themisto/http_api.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/http_server.hpp
     ${JOVIAN_SOURCE_DIR}/themisto/ws_relay.cpp
     ${JOVIAN_SOURCE_DIR}/themisto/ws_relay.hpp
     ${JOVIAN_SOURCE_DIR}/themisto/access.cpp

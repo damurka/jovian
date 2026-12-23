@@ -870,6 +870,7 @@ namespace themisto
 
     pid_t KernelProcess::waitpidCached(int options) const
     {
+        std::lock_guard<std::mutex> lock(m_reapMutex);
         if (m_reaped)
         {
             return m_processId;
@@ -893,26 +894,27 @@ namespace themisto
         return waitpidCached(WNOHANG) == 0;
     }
 
+    bool KernelProcess::signalIfAlive(int signal)
+    {
+        std::lock_guard<std::mutex> lock(m_reapMutex);
+        return m_processId > 0 && !m_reaped && ::kill(m_processId, signal) == 0;
+    }
+
     bool KernelProcess::interrupt()
     {
-        return m_options.interruptBySignal && m_processId > 0 && isAlive() && ::kill(m_processId, SIGINT) == 0;
+        return m_options.interruptBySignal && isAlive() && signalIfAlive(SIGINT);
     }
 
     void KernelProcess::terminate()
     {
-        if (m_processId > 0 && isAlive()) ::kill(m_processId, SIGKILL);
+        signalIfAlive(SIGKILL);
     }
 
     void KernelProcess::kill()
     {
         if (m_processId > 0)
         {
-            // Not after it was reaped (isAlive() may have been first): the pid may be another process's by now.
-            if (!m_reaped)
-            {
-                ::kill(m_processId, SIGKILL);
-                waitpidCached(0);
-            }
+            if (signalIfAlive(SIGKILL)) waitpidCached(0);
             m_processId = -1;
         }
         endOutputPump();
@@ -924,7 +926,7 @@ namespace themisto
         {
             return "process was never started or has already been cleaned up";
         }
-        pid_t result = waitpidCached(WNOHANG | WUNTRACED);
+        pid_t result = waitpidCached(WNOHANG); // (not WUNTRACED: a kernel that is only suspended has not ended)
         if (result == 0)
         {
             return "process is still running -- likely hung or blocked rather than crashed";

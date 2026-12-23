@@ -1,8 +1,7 @@
 #include <chrono>
 #include <cstddef>
-#include <iomanip>
+#include <cstdio>
 #include <stdexcept>
-#include <sstream>
 #include <string>
 #include <utility>
 
@@ -79,21 +78,16 @@ namespace adrastea
 
     std::string iso8601Now()
     {
-        std::ostringstream ss;
-
-        // now
-        auto now = std::chrono::system_clock::now();
-
-        // down to seconds
-        auto itt = std::chrono::system_clock::to_time_t(now);
-        ss << std::put_time(std::gmtime(&itt), "%FT%T");
-
-        // down to microseconds
-        auto micros = std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch());
-        auto fractionals = micros.count() % 1000000;
-        ss << "." << fractionals << "Z";
-
-        return ss.str();
+        // (not std::gmtime(), whose answer all threads share; nor std::format, whose dates not every libc++ has)
+        using namespace std::chrono;
+        const auto now = floor<microseconds>(system_clock::now());
+        const auto day = floor<days>(now);
+        const year_month_day date{ day };
+        const hh_mm_ss clock{ now - day };
+        char text[40];
+        std::snprintf(text, sizeof(text), "%04d-%02u-%02uT%02d:%02d:%02d.%06dZ", int(date.year()), unsigned(date.month()), unsigned(date.day()),
+                      int(clock.hours().count()), int(clock.minutes().count()), int(clock.seconds().count()), int(clock.subseconds().count()));
+        return text;
     }
 
     std::string_view getProtocolVersion()

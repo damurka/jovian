@@ -218,6 +218,18 @@ namespace themisto
         return encoded;
     }
 
+    std::string escapePath(const std::string& path)
+    {
+        const std::string asItIs = "/-_.~!$&'()*+,;=:@";
+        std::string escaped;
+        for (unsigned char c : path)
+        {
+            if (std::isalnum(c) || asItIs.find(static_cast<char>(c)) != std::string::npos) escaped += static_cast<char>(c);
+            else escaped += "%" + toHex(&c, 1);
+        }
+        return escaped;
+    }
+
     std::string percentDecode(const std::string& text)
     {
         std::string decoded;

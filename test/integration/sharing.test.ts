@@ -1,14 +1,24 @@
 // Several clients on one kernel, what a client missed, and kernels found by name.
 import { test } from 'node:test';
 import * as assert from 'node:assert';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { get } from 'node:http';
+import type { Socket as Connection } from 'node:net';
+import { join } from 'node:path';
 import { SessionManager } from '../../dist/lib/index.js';
-import { canRun, jupyterPath, R_HOME, Socket, Themisto, themistoAlone, TOKEN } from './themisto.ts';
+import { canRun, jupyterPath, R_HOME, Socket, temporaryFolder, Themisto, themistoAlone, TOKEN } from './themisto.ts';
 
 const execute = (id: string, code: string) => ({ type: 'execute', id, code, options: {} });
 const reply = (id: string) => (frame: any) => frame.msg_type === 'execute_reply' && frame.parent_msg_id === id;
 
 test('sharing kernels', { skip: !canRun && 'themisto, elara or R is missing' }, async (t) => {
-    const server = await Themisto.start([], { JUPYTER_PATH: jupyterPath() });
+    const kernels = jupyterPath();
+    const ends = join(kernels, 'ends');
+    mkdirSync(join(kernels, 'kernels', 'test-ends'));
+    writeFileSync(join(kernels, 'kernels', 'test-ends', 'kernel.json'), JSON.stringify({
+        argv: [process.execPath, '-e', `fs.appendFileSync(${JSON.stringify(ends)}, 'x'); process.exit(3)`, '{connection_file}'], display_name: 'Ends', language: 'R'
+    }));
+    const server = await Themisto.start([], { JUPYTER_PATH: kernels });
     const attach = async (id: string) => {
         const socket = new Socket(`${server.ws}/sessions/${id}/messages?token=${TOKEN}`);
         await socket.waitFor((frame) => frame.type === 'ready', 'ready');
@@ -60,7 +70,13 @@ test('sharing kernels', { skip: !canRun && 'themisto, elara or R is missing' }, 
             if (late.length < 3) late.push(await attach(sessionId));
         }
         assert.ok(states.length > 0 && !states.includes('gone'), states.join());
-        for (const socket of late) await socket.waitFor((frame) => frame.type === 'kernelRestarted');
+        // Who came while it restarted is told; the last may have come just after, and finds the new kernel.
+        for (const [index, socket] of late.entries()) {
+            if (index < late.length - 1) await socket.waitFor((frame) => frame.type === 'kernelRestarted');
+            socket.send(execute(`late${index}`, 'cat(exists("x"))'));
+            await socket.finished(`late${index}`);
+            assert.strictEqual(socket.output(`late${index}`), 'FALSE');
+        }
         await Promise.all(late.map((socket) => socket.close()));
         await a.waitFor((frame) => frame.type === 'kernelRestarted', 'kernelRestarted');
         a.send(execute('2', 'cat(exists("x"))'));
@@ -69,6 +85,50 @@ test('sharing kernels', { skip: !canRun && 'themisto, elara or R is missing' }, 
         await server.fetch(`/sessions/${sessionId}`, { method: 'DELETE' });
         assert.match((await a.waitFor((frame) => frame.type === 'kernelExit')).reason, /stopped/);
         assert.strictEqual((await a.closed).code, 1000);
+    });
+
+    await t.test('an installed kernel can ask for input from its first cell on', async () => {
+        // (its channels connect one by one while it starts: one session in four used to wait for ever)
+        await Promise.all(Array.from({ length: 12 }, async () => {
+            const { sessionId } = await server.json('/sessions', 'POST', { kernelName: 'test-r' });
+            const a = await attach(sessionId);
+            a.send({ ...execute('1', 'cat(readline("name? "))'), options: { allowStdin: true } });
+            await a.waitFor((frame) => frame.msg_type === 'input_request', 'input_request');
+            a.send({ type: 'inputReply', value: 'Ada' });
+            await a.finished('1');
+            assert.match(a.output('1'), /Ada/);
+            await server.fetch(`/sessions/${sessionId}`, { method: 'DELETE' });
+        }));
+    });
+
+    await t.test('an installed kernel that ends while it starts is tried again, then an error', async () => {
+        const answer = await server.fetch('/sessions', { method: 'POST', body: JSON.stringify({ kernelName: 'test-ends' }) });
+        assert.strictEqual(answer.status, 500);
+        assert.match((await answer.json() as { error: string }).error, /ended while it was starting.*code (0x)?3/);
+        assert.strictEqual(readFileSync(ends, 'utf8'), 'xxx');
+    });
+
+    await t.test('a client that does not answer a Close is not waited for', async () => {
+        const open = await Themisto.start(['--port', '0', '--jupyter', '--root-dir', temporaryFolder()]); // whose WebSockets are on the HTTP port
+        t.after(() => open.stop());
+        const { sessionId } = await open.createR();
+        const connection = await new Promise<Connection>((resolve, reject) => {
+            get(`${open.http}/sessions/${sessionId}/messages?token=${TOKEN}`, {
+                headers: { connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-version': '13', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==' }
+            })
+                .on('upgrade', (_response, socket) => resolve(socket as Connection))
+                .on('response', (response) => reject(new Error(`answered ${response.statusCode}`)))
+                .on('error', reject);
+        });
+        const ended = new Promise<'ended'>((resolve) => connection.once('close', () => resolve('ended')));
+        connection.on('error', () => undefined).resume();
+        await open.fetch(`/sessions/${sessionId}`, { method: 'DELETE' });
+        assert.strictEqual(await Promise.race([ended, new Promise((resolve) => setTimeout(() => resolve('still open'), 12_000))]), 'ended');
+        // and Themisto itself is done with it
+        for (let tries = 0; (await open.json('/api/status')).connections > 0; tries++) {
+            assert.ok(tries < 30, 'still counted');
+            await new Promise((resolve) => setTimeout(resolve, 100));
+        }
     });
 
     await t.test('a kernel is found by the name of its kernel.json', async () => {

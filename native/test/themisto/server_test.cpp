@@ -339,6 +339,8 @@ TEST(AuthTest, CookiesAreFoundByTheirWholeName)
     EXPECT_EQ(logins.find(cookie)->identity.name, "ada");
     EXPECT_FALSE(logins.find(cookie + "0"));
     EXPECT_EQ(percentDecode(percentEncode("a b/%é")), "a b/%é");
+    EXPECT_EQ(escapePath("/user/ada@x.org/a b%/"), "/user/ada@x.org/a%20b%25/");
+    EXPECT_EQ(percentDecode(escapePath("/user/zoë/")), "/user/zoë/");
 }
 
 TEST(IsoTimeTest, IsWhatJupyterWrites)

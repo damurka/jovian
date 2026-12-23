@@ -136,6 +136,7 @@ namespace
             const auto& hub = options.hub->settings();
             options.authenticators.push_back(options.hub);
             options.base = themisto::percentDecode(hub.servicePrefix);
+            options.publicBase = hub.servicePrefix; // (as the hub has escaped it)
             origins.push_back("self");
             // where the hub's proxy will look for this server: "http://<ip>:<port>/..."
             if (hub.serviceUrl.starts_with("http://"))
@@ -156,6 +157,8 @@ namespace
             }
         }
         if (args.count("apps")) origins.push_back("self"); // the apps' own pages
+        // Jupyter's clients in Python send the address they connect to as their Origin. (They need the token as ever.)
+        if (args.count("jupyter") || args.count("root-dir")) origins.push_back("self");
         options.origins = themisto::OriginPolicy(std::move(origins));
 
         if (!options.base.starts_with('/')) options.base = "/" + options.base;
@@ -454,7 +457,7 @@ int main(int argc, char* argv[])
         { "token", hub ? "" : token },
         { "pid", currentProcessId() }
     };
-    if (oneServer) ready["url"] = "http://" + host + ":" + std::to_string(httpPort) + base;
+    if (oneServer) ready["url"] = "http://" + host + ":" + std::to_string(httpPort) + themisto::escapePath(base);
     std::cout << ready.dump() << std::endl;
     std::cout.flush();
 

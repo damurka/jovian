@@ -14,6 +14,7 @@
 #include "app_host.hpp"
 #include "auth.hpp"
 #include "client_connection.hpp"
+#include "http_server.hpp"
 #include "jupyter_api.hpp"
 #include "jupyterhub.hpp"
 #include "r_packages.hpp"
@@ -30,6 +31,9 @@ namespace themisto
         int port = 0; // 0: a free one
         // Every path starts with it: "/", or "/user/ada/" behind a proxy that serves several.
         std::string base = "/";
+        // The same as browsers have it in their address, for cookies and redirects ("/user/zo%C3%AB/"): they compare a
+        // cookie's path as it is written. Worked out from `base` when empty.
+        std::string publicBase;
         // Who is let in: whom any of these knows. None: everyone (--no-auth, tests only).
         std::vector<std::shared_ptr<Authenticator>> authenticators;
         // Which web pages may send requests. None: no request from a browser at all.
@@ -91,6 +95,8 @@ namespace themisto
         void mountApps();
         void mountLogin();
         void mountHubLogin();
+        // A login's own: tabs that a browser opens again all set out at once.
+        std::string stateCookie(const std::string& state) const;
         void serveWebSocket(httplib::ws::WebSocket& ws, const std::string& sessionId, ClientConnection::Protocol protocol);
 
         SessionRegistry& m_registry;
@@ -104,7 +110,7 @@ namespace themisto
         std::unique_ptr<AppProxy> m_appProxy;
         std::function<void()> m_onShutdown;
         int m_port = 0;
-        httplib::Server m_server;
+        HttpServer m_server;
         std::thread m_serverThread;
     };
 }

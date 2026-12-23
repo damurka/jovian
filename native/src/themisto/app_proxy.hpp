@@ -19,7 +19,7 @@ namespace themisto
     public:
         struct Settings
         {
-            std::string base; // "/", or "/user/ada/"
+            std::string base; // "/", or "/user/ada/": as it is written in an address
             // Whether that is one of the server's own tokens.
             std::function<bool(const std::string&)> isOurToken;
             // Shows a visitor why there is no app.

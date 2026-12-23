@@ -1,6 +1,8 @@
 #ifndef ADRASTEA_DEALER_CHANNEL_HPP
 #define ADRASTEA_DEALER_CHANNEL_HPP
 
+#include <chrono>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -28,9 +30,16 @@ namespace adrastea
             const std::string& transport,
             const std::string& ip,
             const std::string& port,
-            const std::string& identity = "");
+            const std::string& identity = "",
+            // for waitUntilConnected()
+            bool watchConnection = false);
 
         ~DealerChannel();
+
+        // Whether the other side has taken this connection, so that it can address this socket. Each channel connects by
+        // itself, and tries again by itself while the kernel does not listen yet: that one is there says nothing of
+        // another. `giveUp` is asked now and then. By one thread, and once it said yes not again.
+        bool waitUntilConnected(std::chrono::milliseconds timeout, const std::function<bool()>& giveUp);
 
         void sendMessage(zmq::multipart_t& message);
         std::optional<zmq::multipart_t> receiveMessage(bool blocking);
@@ -49,6 +58,7 @@ namespace adrastea
         zmq::socket_t m_socket;
         std::string m_dealerEndPoint;
         std::mutex m_mutex;
+        std::optional<zmq::socket_t> m_connections; // what m_socket's monitor says
     };
 }
 

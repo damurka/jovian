@@ -286,10 +286,14 @@ test('as a JupyterHub user\'s server', { skip }, async (t) => {
     assert.strictEqual((await callback('good', '')).status, 400); // another browser's login
     assert.strictEqual((await callback('bad', stateCookie)).status, 403);
     assert.strictEqual((await callback('eve', stateCookie)).status, 403);
-    const back = await callback('good', `${stateCookie}; jupyterhub-session-id=s1`);
+    // another tab sets out meanwhile: that is no end of this one's login
+    const other = await server.fetch('/user/ada/files/y', { token: '', headers: { accept: 'text/html', cookie: stateCookie } });
+    const otherCookie = other.headers.get('set-cookie')!.split(';')[0];
+    assert.notStrictEqual(otherCookie.split('=')[0], stateCookie.split('=')[0]);
+    const back = await callback('good', `${stateCookie}; ${otherCookie}; jupyterhub-session-id=s1`);
     assert.strictEqual(back.status, 302);
     assert.strictEqual(back.headers.get('location'), '/user/ada/files/x');
-    const cookie = back.headers.getSetCookie().find((value) => !value.includes('-state='))!.split(';')[0];
+    const cookie = back.headers.getSetCookie().find((value) => !value.includes('-state-'))!.split(';')[0];
     const me = await server.fetch('/user/ada/api/me', { token: '', headers: { cookie: `${cookie}; jupyterhub-session-id=s1` } });
     assert.strictEqual(me.headers.get('x-jupyterhub-version'), '5.0.0'); // else the hub warns that it is too old
     // logged out at the hub, which takes its cookie back, or someone else logged in there since
@@ -300,6 +304,15 @@ test('as a JupyterHub user\'s server', { skip }, async (t) => {
 
     for (let i = 0; i < 40 && activity.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 250));
     assert.match(activity[0]?.servers['']?.last_activity ?? '', /^\d{4}-.*Z$/);
+});
+
+test('with --jupyter, a client may name this server itself as its Origin, as Python\'s do; others may not', { skip }, async (t) => {
+    const server = await Themisto.start(['--jupyter', `--root-dir=${temporaryFolder()}`]);
+    t.after(() => server.stop());
+    const status = async (origin: string, token?: string) => (await server.fetch('/api/kernels', { headers: { origin }, ...(token === undefined ? {} : { token }) })).status;
+    assert.strictEqual(await status(server.http), 200);
+    assert.strictEqual(await status(server.http, ''), 401);
+    assert.strictEqual(await status('https://elsewhere.example'), 403);
 });
 
 test('a connection it closes is closed, whatever it has started since', { skip }, async (t) => {
@@ -338,4 +351,51 @@ test('stopped by a signal, as JupyterHub, systemd and Ctrl+C do it, or killed: i
         assert.deepStrictEqual([pid, busy.pid, server.ready.pid].filter(alive), [], signal);
         assert.strictEqual(existsSync(`${marker}-${signal}`), signal !== 'SIGKILL', `${signal}: R ended by itself, or not`);
     }
+});
+
+test('a request whose JSON is not what it should be is told so', { skip }, async (t) => {
+    const server = await Themisto.start(['--port', '0', '--jupyter', '--root-dir', temporaryFolder()]);
+    t.after(() => server.stop());
+    for (const [path, body] of [
+        ['/sessions', '{"kernelType":["r"]}'],
+        ['/sessions', '{"kernelType"'],
+        ['/sessions', '[1]'],
+        ['/api/contents', '{"type":["file"]}'],
+        ['/api/kernels', '{"name":']
+    ]) {
+        const response = await server.fetch(path, { method: 'POST', body });
+        assert.strictEqual(response.status, 400, `${path} ${body}: ${response.status}`);
+        const answer = await response.json();
+        assert.ok(answer.error ?? answer.message, JSON.stringify(answer));
+    }
+});
+
+test('a path with characters that addresses escape: cookies and redirects are as the browser writes it', { skip }, async (t) => {
+    const hub = createServer((request, response) => {
+        const answer = (json: object) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(json));
+        request.resume();
+        if (request.url === '/hub/api/oauth2/token') return answer({ access_token: 'token-zoe' });
+        return answer({ name: 'zoë', scopes: ['access:servers!server=zoë/'] });
+    });
+    await new Promise<void>((resolve) => hub.listen(0, '127.0.0.1', resolve));
+    t.after(() => hub.close());
+    const prefix = '/user/zo%C3%AB%2Bo%27b/';
+    const server = await Themisto.start(['--jupyterhub', '--port=0', `--root-dir=${temporaryFolder()}`], {
+        JUPYTERHUB_API_TOKEN: 'server-token',
+        JUPYTERHUB_API_URL: `http://127.0.0.1:${(hub.address() as AddressInfo).port}/hub/api`,
+        JUPYTERHUB_CLIENT_ID: 'jupyterhub-user-zoe',
+        JUPYTERHUB_SERVICE_PREFIX: prefix,
+        JUPYTERHUB_OAUTH_ACCESS_SCOPES: '["access:servers!server=zoe/", "access:servers!server=zo\u00eb/"]'
+    });
+    t.after(async () => {
+        await server.fetch(`${prefix}shutdown`, { method: 'POST', token: 'token-zoe' });
+        await server.stop();
+    });
+    const start = await server.fetch(`${prefix}files/a%20b`, { token: '', headers: { accept: 'text/html' } });
+    const stateCookie = start.headers.get('set-cookie')!;
+    assert.ok(stateCookie.includes(`Path=${prefix};`), stateCookie);
+    const state = new URL(start.headers.get('location')!, 'http://hub').searchParams.get('state')!;
+    const back = await server.fetch(`${prefix}oauth_callback?code=x&state=${encodeURIComponent(state)}`, { token: '', headers: { cookie: stateCookie.split(';')[0] } });
+    assert.strictEqual(back.headers.get('location'), `${prefix}files/a%20b`);
+    assert.ok(back.headers.getSetCookie().every((cookie) => cookie.includes(`Path=${prefix};`)));
 });

@@ -785,7 +785,32 @@ namespace themisto
         }
 
         session->zmqContext = adrastea::makeZmqContext();
-        session->client = adrastea::makeClientZmq(*session->zmqContext, kernelConfig);
+        // First that the kernel listens at all. One that registered does; another Jupyter kernel is only just starting,
+        // on ports that were free when it was started: when something took one since, it ends, and is given others.
+        for (int attempt = 1;; ++attempt)
+        {
+            session->client = adrastea::makeClientZmq(*session->zmqContext, kernelConfig);
+            if (session->client->waitForStdin(std::chrono::seconds(30), [&] { return !session->process->isAlive(); })) break;
+            if (session->process->isAlive())
+            {
+                std::cerr << "[themisto] session " << id << ": the kernel does not listen yet; its first requests may be missed" << std::endl;
+                break;
+            }
+            error = "the kernel ended while it was starting: " + session->process->describeStatus();
+            if (options.kernelType != "jupyter" || attempt == 3) return std::string();
+            std::cerr << "[themisto] session " << id << ": " << error << "; starting it again" << std::endl;
+            session->client.reset();
+            try
+            {
+                kernelConfig = startJupyterKernel(*session, options, procOptions);
+            }
+            catch (const std::exception& e)
+            {
+                error = e.what();
+                return std::string();
+            }
+            error.clear();
+        }
         session->client->connect();
         session->client->start();
 

@@ -30,6 +30,10 @@ namespace adrastea
         void start();
         // Whether the kernel has confirmed this client's output subscription (iopub_welcome) within `timeout`
         bool waitForIopubWelcome(std::chrono::milliseconds timeout);
+
+        // Waits until the kernel can ask this client for input. A kernel that asks before that (R's readline(), Python's
+        // input()) is not told that nobody heard it, and waits forever. False when `giveUp` says so, or in the end.
+        bool waitForStdin(std::chrono::milliseconds timeout, const std::function<bool()>& giveUp);
         void stopChannels();
 
         void sendOnShell(Message msg);

@@ -1,6 +1,7 @@
 #include <chrono>
 #include <thread>
 
+#include "adrastea/guid.hpp"
 #include "adrastea/middleware.hpp"
 
 #include "dealer_channel.hpp"
@@ -12,7 +13,8 @@ namespace adrastea
         const std::string& transport,
         const std::string& ip,
         const std::string& port,
-        const std::string& identity)
+        const std::string& identity,
+        bool watchConnection)
         : m_socket(context, zmq::socket_type::dealer)
         , m_dealerEndPoint("")
     {
@@ -39,12 +41,37 @@ namespace adrastea
             m_socket.set(zmq::sockopt::routing_id, identity);
         }
         m_dealerEndPoint = getEndPoint(transport, ip, port);
+        if (watchConnection)
+        {
+            const std::string monitor = "inproc://connections-" + newGuid().toString();
+            if (zmq_socket_monitor(m_socket.handle(), monitor.c_str(), ZMQ_EVENT_HANDSHAKE_SUCCEEDED) == 0)
+            {
+                m_connections.emplace(context, zmq::socket_type::pair);
+                m_connections->set(zmq::sockopt::linger, 0);
+                m_connections->connect(monitor);
+            }
+        }
         m_socket.connect(m_dealerEndPoint);
     }
 
     DealerChannel::~DealerChannel()
     {
         m_socket.disconnect(m_dealerEndPoint);
+    }
+
+    bool DealerChannel::waitUntilConnected(std::chrono::milliseconds timeout, const std::function<bool()>& giveUp)
+    {
+        const auto until = std::chrono::steady_clock::now() + timeout;
+        while (m_connections && !giveUp() && std::chrono::steady_clock::now() < until)
+        {
+            zmq::pollitem_t item{ m_connections->handle(), 0, ZMQ_POLLIN, 0 };
+            if (zmq::poll(&item, 1, std::chrono::milliseconds(50)) == 0) continue;
+            std::lock_guard<std::mutex> lock(m_mutex);
+            zmq_socket_monitor(m_socket.handle(), nullptr, 0);
+            m_connections.reset();
+            return true;
+        }
+        return false;
     }
 
     void DealerChannel::sendMessage(zmq::multipart_t& message)

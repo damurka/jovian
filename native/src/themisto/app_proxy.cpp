@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <condition_variable>
 #include <limits>
 #include <mutex>
 #include <thread>
@@ -11,6 +12,7 @@
 #include <ixwebsocket/IXWebSocket.h>
 
 #include "auth.hpp"
+#include "http_server.hpp"
 #include "kernel_calls.hpp"
 
 namespace themisto
@@ -284,12 +286,17 @@ namespace themisto
         // `ws` ends with this function, and its lock is what the app's side, on a thread of its own, looks for it under.
         std::mutex mutex;
         bool open = true;
+        bool left = false;
+        std::condition_variable visitorLeft;
+        const auto connection = HttpServer::connection();
+        // On the app's side's thread.
         const auto closeVisitor = [&](int code, const std::string& reason) {
-            std::lock_guard<std::mutex> lock(mutex);
-            // (the visitor's browser answers with a Close of its own, which ends the loop below)
+            std::unique_lock<std::mutex> lock(mutex);
             if (!std::exchange(open, false)) return;
             visit->appLeft();
             sendClose(ws, code, reason);
+            // the visitor's browser answers with a Close of its own, which ends the loop below
+            if (!visitorLeft.wait_for(lock, kCloseAnswerTime, [&] { return left; })) connection->end();
         };
 
         ix::WebSocket app;
@@ -305,7 +312,9 @@ namespace themisto
                 std::lock_guard<std::mutex> lock(mutex);
                 if (!open) return;
                 const bool sent = message->binary ? ws.send(message->str.data(), message->str.size()) : ws.send(message->str);
-                if (!sent) open = false;
+                if (sent) return;
+                open = false;
+                connection->end();
             }
             else if (message->type == ix::WebSocketMessageType::Close)
             {
@@ -327,13 +336,16 @@ namespace themisto
         while (const auto kind = ws.read(message))
         {
             m_activity.touch();
-            const bool sent = kind == httplib::ws::Binary ? app.sendBinary(message).success : app.sendUtf8Text(message).success;
-            if (!sent) closeVisitor(1001, "");
+            // (to an app that is gone it is not sent: closeVisitor() is on its way)
+            if (kind == httplib::ws::Binary) app.sendBinary(message);
+            else app.sendUtf8Text(message);
         }
         {
             std::lock_guard<std::mutex> lock(mutex);
             open = false;
+            left = true;
         }
+        visitorLeft.notify_all();
         app.stop();
         m_activity.connectionClosed();
     }

@@ -7,6 +7,7 @@
 #include "session_asks.hpp"
 
 #include <chrono>
+#include <condition_variable>
 #include <stdexcept>
 
 namespace themisto
@@ -94,11 +95,34 @@ namespace themisto
         }
     }
 
+    namespace
+    {
+        ServerOptions completed(ServerOptions options)
+        {
+            if (options.publicBase.empty()) options.publicBase = escapePath(options.base);
+            return options;
+        }
+    }
+
     HttpApi::HttpApi(SessionRegistry& registry, Activity& activity, ServerOptions options)
-        : m_registry(registry), m_activity(activity), m_options(std::move(options)), m_route(regexEscape(m_options.base)), m_rPackages(registry)
+        : m_registry(registry), m_activity(activity), m_options(completed(std::move(options))), m_route(regexEscape(m_options.base)), m_rPackages(registry)
     {
         // Every request, a WebSocket's included, is looked at here first.
         m_server.set_pre_routing_handler([this](const httplib::Request& req, httplib::Response& res) { return admit(req, res); });
+        m_server.set_exception_handler([](const httplib::Request&, httplib::Response& res, std::exception_ptr thrown) {
+            try
+            {
+                std::rethrow_exception(thrown);
+            }
+            catch (const std::exception& e)
+            {
+                sendJson(res, isWrongJson(e) ? 400 : 500, { { "error", e.what() } });
+            }
+            catch (...)
+            {
+                sendJson(res, 500, { { "error", "unknown error" } });
+            }
+        });
         m_server.set_tcp_nodelay(true);
         m_server.set_payload_max_length(256u << 20);
         m_server.set_write_timeout(60);
@@ -163,17 +187,17 @@ namespace themisto
         // A person's browser is shown where to log in; anything else is told no.
         if (cookieCounts(req) && req.method == "GET" && !isUpgrade(req) && req.get_header_value("Accept").find("text/html") != std::string::npos)
         {
-            const std::string next = percentEncode(req.path);
+            const std::string next = percentEncode(access::pathOf(req.target));
             if (hasLoginPage())
             {
-                res.set_redirect(m_options.base + "login?next=" + next);
+                res.set_redirect(m_options.publicBase + "login?next=" + next);
                 return HandlerResponse::Handled;
             }
             if (m_options.hub)
             {
                 // The state comes back from the hub, and must match the cookie of the browser that set out.
                 const std::string state = access::newToken() + "." + next;
-                res.set_header("Set-Cookie", cookie(req, cookieName() + "-state", state));
+                res.set_header("Set-Cookie", cookie(req, stateCookie(state), state) + "; Max-Age=900");
                 res.set_redirect(m_options.hub->loginUrl(state));
                 return HandlerResponse::Handled;
             }
@@ -235,7 +259,7 @@ namespace themisto
 
     std::string HttpApi::cookie(const httplib::Request& req, const std::string& name, const std::string& value) const
     {
-        std::string text = name + "=" + value + "; Path=" + m_options.base + "; HttpOnly; SameSite=Lax";
+        std::string text = name + "=" + value + "; Path=" + m_options.publicBase + "; HttpOnly; SameSite=Lax";
         if (value.empty()) text += "; Max-Age=0";
         if (req.get_header_value("X-Forwarded-Proto").starts_with("https")) text += "; Secure";
         return text;
@@ -244,7 +268,7 @@ namespace themisto
     void HttpApi::mountApps()
     {
         AppProxy::Settings settings;
-        settings.base = m_options.base;
+        settings.base = m_options.publicBase;
         settings.isOurToken = [this](const std::string& token) {
             return std::any_of(m_options.authenticators.begin(), m_options.authenticators.end(), [&](const auto& one) { return one->fromToken(token).has_value(); });
         };
@@ -289,13 +313,13 @@ namespace themisto
                 "<input name=\"next\" type=\"hidden\" value=\"" + escapeHtml(next) + "\"><button>Log in</button></form>");
         };
         m_server.Get(m_route + "login", [this, page](const httplib::Request& req, httplib::Response& res) {
-            page(res, 200, localRedirect(req.get_param_value("next"), m_options.base), "");
+            page(res, 200, localRedirect(req.get_param_value("next"), m_options.publicBase), "");
         });
         // A form (from the page above: goes on to `next`) or JSON {"password": ...} (answered with JSON).
         m_server.Post(m_route + "login", [this, page](const httplib::Request& req, httplib::Response& res) {
             const json body = json::parse(req.body, nullptr, false);
             const bool form = !body.is_object();
-            const std::string next = localRedirect(req.get_param_value("next"), m_options.base);
+            const std::string next = localRedirect(req.get_param_value("next"), m_options.publicBase);
             auto fail = [&](int status, const std::string& why) {
                 if (form) page(res, status, next, why);
                 else refuse(res, status, why);
@@ -321,22 +345,26 @@ namespace themisto
         });
     }
 
+    std::string HttpApi::stateCookie(const std::string& state) const
+    {
+        return cookieName() + "-state-" + state.substr(0, 8);
+    }
+
     void HttpApi::mountHubLogin()
     {
         m_server.Get(regexEscape(percentDecode(m_options.hub->settings().callbackUrl)), [this](const httplib::Request& req, httplib::Response& res) {
-            const std::string stateCookie = cookieName() + "-state";
             const std::string state = req.get_param_value("state");
-            const auto expected = cookieValue(req.get_header_value("Cookie"), stateCookie);
+            const auto expected = cookieValue(req.get_header_value("Cookie"), stateCookie(state));
             if (state.empty() || !expected || !access::tokenMatches(state, *expected))
             {
-                return sendPage(res, 400, "<p>This login did not start in this browser, or took too long.</p><p><a href=\"" + escapeHtml(m_options.base) + "\">Try again</a></p>");
+                return sendPage(res, 400, "<p>This login did not start in this browser, or took too long.</p><p><a href=\"" + escapeHtml(m_options.publicBase) + "\">Try again</a></p>");
             }
             auto token = m_options.hub->tokenForCode(req.get_param_value("code"));
             auto identity = token ? m_options.hub->fromToken(*token) : std::nullopt;
             if (!identity) return sendPage(res, 403, "<p>JupyterHub does not let you use this server.</p>");
             res.set_header("Set-Cookie", cookie(req, cookieName(), m_logins.add({ *identity, *token, cookieValue(req.get_header_value("Cookie"), JupyterHub::kSessionCookie).value_or("") })));
-            res.set_header("Set-Cookie", cookie(req, stateCookie, ""));
-            res.set_redirect(localRedirect(percentDecode(state.substr(state.find('.') + 1)), m_options.base));
+            res.set_header("Set-Cookie", cookie(req, stateCookie(state), ""));
+            res.set_redirect(localRedirect(percentDecode(state.substr(state.find('.') + 1)), m_options.publicBase));
         });
     }
 
@@ -346,24 +374,29 @@ namespace themisto
         struct Socket
         {
             std::mutex mutex;
+            std::condition_variable gone;
             httplib::ws::WebSocket* ws;
         };
         auto socket = std::make_shared<Socket>();
         socket->ws = &ws;
 
         Outbox::Transport transport;
-        transport.send = [socket](const std::string& data, bool binary) {
+        transport.send = [socket, connection = HttpServer::connection()](const std::string& data, bool binary) {
             std::lock_guard<std::mutex> lock(socket->mutex);
             if (!socket->ws) return;
             const bool sent = binary ? socket->ws->send(data.data(), data.size()) : socket->ws->send(data);
+            if (sent) return;
             // Half a message may be out: nothing that followed would make sense to the client.
-            if (!sent) socket->ws = nullptr;
+            socket->ws = nullptr;
+            connection->end();
         };
         transport.buffered = [] { return std::size_t(0); }; // send() returns once it is sent
-        transport.close = [socket](int code, const std::string& reason) {
-            std::lock_guard<std::mutex> lock(socket->mutex);
+        transport.close = [socket, connection = HttpServer::connection()](int code, const std::string& reason) {
+            std::unique_lock<std::mutex> lock(socket->mutex);
+            if (!socket->ws) return;
+            sendClose(*socket->ws, code, reason);
             // the client answers with a Close of its own, which ends the loop below
-            if (socket->ws) sendClose(*socket->ws, code, reason);
+            if (!socket->gone.wait_for(lock, kCloseAnswerTime, [&] { return !socket->ws; })) connection->end();
         };
 
         m_activity.connectionOpened();
@@ -377,8 +410,11 @@ namespace themisto
             }
         }
         m_activity.connectionClosed();
-        std::lock_guard<std::mutex> lock(socket->mutex);
-        socket->ws = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(socket->mutex);
+            socket->ws = nullptr;
+        }
+        socket->gone.notify_all();
     }
 
     void HttpApi::mountWebSockets()

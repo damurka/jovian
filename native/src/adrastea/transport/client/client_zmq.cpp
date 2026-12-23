@@ -67,6 +67,11 @@ namespace adrastea
         p_clientImpl->waitForActivity(timeout);
     }
 
+    bool ClientZmq::waitForStdin(std::chrono::milliseconds timeout, const std::function<bool()>& giveUp)
+    {
+        return p_clientImpl->waitForStdin(timeout, giveUp);
+    }
+
     bool ClientZmq::waitForIopubWelcome(std::chrono::milliseconds timeout)
     {
         return p_clientImpl->waitForIopubWelcome(timeout);

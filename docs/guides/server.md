@@ -50,7 +50,7 @@ In the C++ code, a new way of logging in is one class: `Authenticator` in `nativ
 
 ## Web pages
 
-A browser sends every page's `Origin`, and Themisto refuses the ones that `--allow-origin` does not name. A page on another site has to send the token; the login cookie counts only for pages you named and Themisto's own.
+A browser sends every page's `Origin`, and Themisto refuses the ones that `--allow-origin` does not name. A page on another site has to send the token; the login cookie counts only for pages you named and Themisto's own. With `--jupyter` or `--root-dir`, a request may also give Themisto's own address as its `Origin`, as Python's WebSocket clients do; it needs the token all the same.
 
 ## From other machines
 
@@ -87,7 +87,7 @@ c.Spawner.cmd = ['/path/to/themisto', '--jupyterhub']
 
 Themisto takes its address, its path and its secrets from the environment JupyterHub sets. People log in through the hub, only tokens the hub knows are accepted, and only for users the hub lets into that server. It tells the hub every five minutes when it was last used, a running cell counting as use, so the hub can stop idle servers (`JUPYTERHUB_ACTIVITY_INTERVAL`, in seconds, in `c.Spawner.environment` changes how often). Logging out at the hub logs that browser out of Themisto too.
 
-When the hub stops the server, the kernels are asked to end as in `stop()`; one still running code is ended after about three seconds. Checked with JupyterHub 6.3 on Linux, with its own proxy, its idle culler, named servers and a restart of the hub.
+When the hub stops the server, the kernels are asked to end as in `stop()`; one still running code is ended after about three seconds. Checked with JupyterHub 6.3 on Linux, with its own proxy, its idle culler, named servers, a restart of the hub, a hub that stops answering, HTTPS, a `base_url`, user names with other characters (`zoë`, `o'brien`), and twelve people at once.
 
 Requires JupyterHub 3 or newer. Not supported: `internal_ssl`, and access given to a group (`access:servers!group=`).
 

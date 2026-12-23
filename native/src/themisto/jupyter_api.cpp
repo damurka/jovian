@@ -4,6 +4,7 @@
 
 #include "adrastea/guid.hpp"
 
+#include "http_server.hpp"
 #include "iso_time.hpp"
 
 namespace themisto
@@ -49,7 +50,7 @@ namespace themisto
                 }
                 catch (const std::exception& e)
                 {
-                    send(res, 500, { { "message", e.what() }, { "reason", nullptr } });
+                    send(res, isWrongJson(e) ? 400 : 500, { { "message", e.what() }, { "reason", nullptr } });
                 }
             };
         }

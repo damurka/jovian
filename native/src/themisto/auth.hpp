@@ -131,7 +131,11 @@ namespace themisto
 
     // The value of `name` in a Cookie header.
     std::optional<std::string> cookieValue(const std::string& header, const std::string& name);
-    // Where to go after a login: `next` if it is a path under `base`, else `base` -- never another site.
+    // A path as it is written in an address: "/a b/" is "/a%20b/".
+    std::string escapePath(const std::string& path);
+
+    // Where to go after a login: `next` if it is a path under `base`, else `base` -- never another site. Both as they are
+    // written in an address.
     std::string localRedirect(const std::string& next, const std::string& base);
     std::string percentEncode(const std::string& text);
     std::string percentDecode(const std::string& text);
