@@ -541,6 +541,10 @@ namespace themisto
         std::error_code ec;
         const std::string folder = options.workingDirectory.empty() ? std::filesystem::current_path(ec).string() : options.workingDirectory;
         if (!std::filesystem::is_directory(folder, ec)) return false; // (why, a kernel's start says)
+        const auto refused = [&](const std::string& why) {
+            std::cerr << "[themisto] a warm kernel (" << id << ") is not used: " << why << std::endl;
+            return false;
+        };
         // (a JSON string is a valid R and Python string)
         const std::string text = json(std::filesystem::absolute(folder, ec).string()).dump(-1, ' ', false, json::error_handler_t::replace);
         const std::string move = options.kernelType == "r" ? "{ base::setwd(" + text + "); 'moved' }" : "__import__('os').chdir(" + text + ") or 'moved'";
@@ -550,15 +554,16 @@ namespace themisto
             wait.timeout = std::chrono::seconds(5);
             wait.cancelled = cancelled;
             const json reply = executeAndWait(*this, id, "", { { "silent", true }, { "storeHistory", false }, { "userExpressions", { { "moved", move } } } }, wait);
-            if (reply.dump(-1, ' ', false, json::error_handler_t::replace).find("text/plain") == std::string::npos) return false;
+            const std::string said = reply.dump(-1, ' ', false, json::error_handler_t::replace);
+            if (said.find("text/plain") == std::string::npos) return refused("it answered " + said.substr(0, 500));
         }
-        catch (const std::exception&)
+        catch (const std::exception& e)
         {
-            return false;
+            return refused(e.what());
         }
         std::lock_guard<std::mutex> lock(m_sessionsMutex);
         const auto found = m_sessions.find(id);
-        if (found == m_sessions.end() || found->second->status != SessionStatus::Ready) return false;
+        if (found == m_sessions.end() || found->second->status != SessionStatus::Ready) return refused("it has ended");
         found->second->options = options;
         return true;
     }

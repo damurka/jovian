@@ -102,6 +102,6 @@ test('Python too', { skip }, async (t) => {
     await untilWarm(cold);
     const warm = await python({ workingDirectory: folder });
     t.diagnostic(`first ${cold.ms.toFixed(0)} ms, warm ${warm.ms.toFixed(0)} ms`);
-    assert.ok(warm.ms < 250, `${warm.ms} ms`);
+    assert.ok(warm.ms < 250, `${warm.ms} ms\n${server.log}`);
     assert.strictEqual(await printed(server, warm.id, code), there);
 });

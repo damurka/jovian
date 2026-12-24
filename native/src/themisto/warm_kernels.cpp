@@ -69,6 +69,7 @@ namespace themisto
                     m_kernels.erase(found);
                     const auto session = m_registry.getSession(taken);
                     if (session && session->status == SessionStatus::Ready) break;
+                    std::cerr << "[themisto] a warm kernel (" << taken << ") has ended by itself" << std::endl;
                     dead.push_back(std::exchange(taken, ""));
                 }
                 // One that is on its way is there sooner than another that is started behind it.
