@@ -90,7 +90,7 @@ namespace
         static const std::set<std::string> known = {
             "allow-origin", "apps", "base-url", "find", "hash-password", "history-days", "history-dir", "home", "host", "idle-shutdown-minutes",
             "insecure-http", "install", "jupyter", "jupyterhub", "kernel-exe", "max-client-buffer-mb", "max-memory-mb", "max-running-seconds",
-            "max-sessions", "min-version", "no-auth", "no-busy-helper", "port", "python-kernel-exe", "registration-ip", "replay-buffer-mb",
+            "max-sessions", "min-version", "no-auth", "no-busy-helper", "notebook", "port", "python-kernel-exe", "registration-ip", "replay-buffer-mb",
             "root-dir", "stata-kernel-exe", "warm-kernels"
         };
         bool afterOption = false;
@@ -186,9 +186,19 @@ namespace
     // What the command line and the environment say about who may connect, from
     // where. Throws, saying what is wrong, rather than start a supervisor more
     // open than was meant: whoever gets in can run any code as this user.
-    themisto::ServerOptions serverOptions(std::unordered_map<std::string, std::string>& args, const std::string& token)
+    themisto::ServerOptions serverOptions(std::unordered_map<std::string, std::string>& args, const std::string& token, const std::filesystem::path& ownFolder)
     {
         themisto::ServerOptions options;
+        // --notebook [folder]: the notebook page, which speaks to this server as Jupyter's own pages do to theirs
+        if (args.count("notebook"))
+        {
+            // (a login is for the apps alone then: it may not run code)
+            if (args.count("apps")) throw std::invalid_argument("--notebook can't be used with --apps: start two");
+            const std::filesystem::path page = args["notebook"].empty() ? ownFolder / "notebook" : std::filesystem::path(args["notebook"]);
+            if (!std::filesystem::is_regular_file(page / "index.html")) throw std::invalid_argument("--notebook: the page is not in " + page.string());
+            options.notebookPage = page.string();
+            args["jupyter"];
+        }
         if (args.count("host")) options.host = args["host"];
         options.port = static_cast<int>(numberOf(args, "port", options.port, 0, 65535));
         if (args.count("base-url")) options.base = args["base-url"];
@@ -509,7 +519,7 @@ int run(int argc, char* argv[])
     themisto::ServerOptions options;
     try
     {
-        options = serverOptions(args, token);
+        options = serverOptions(args, token, ownPath(argv[0]).parent_path());
         // --apps PATH: a folder of Shiny apps, or a file that says which there are, to serve to visitors
         if (args.count("apps")) options.apps = std::make_shared<themisto::AppHost>(registry, args["apps"]);
     }

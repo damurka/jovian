@@ -45,6 +45,12 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 StataCorp's C plugin interface header, redistributed as StataCorp publishes it for plugin authors; see the `README.md`
 beside it.
 
+## The notebook page (`packages/notebook`)
+
+The built page contains React, CodeMirror, Lezer, markdown-it and KaTeX with its fonts, and what these need: all MIT, but
+`entities` (BSD 2-Clause). Its other fonts, Bricolage Grotesque, Source Sans 3 and JetBrains Mono, are under the SIL Open
+Font License 1.1. The licence of each is in `licenses.txt` beside the page (`bin/notebook/` in the platform packages).
+
 ## Dependencies built in
 
 The native binaries link libraries from vcpkg (`vcpkg.json`): ZeroMQ and cppzmq (MPL 2.0), nlohmann/json (MIT),

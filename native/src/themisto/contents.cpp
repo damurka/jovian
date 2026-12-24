@@ -116,9 +116,12 @@ namespace themisto
             std::error_code ec;
             const auto written = fs::last_write_time(path, ec);
             if (ec) return isoTime({});
-            // (clock_cast is not everywhere yet)
-            const auto age = fs::file_time_type::clock::now() - written;
-            return isoTime(std::chrono::system_clock::now() - std::chrono::duration_cast<std::chrono::microseconds>(age));
+            // clock_cast is not everywhere yet. The clocks are whole seconds apart, always the same: worked out once, so
+            // that a file nobody writes keeps its time to the last digit (clients compare it to see who wrote it).
+            static const auto apart = std::chrono::round<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch() - fs::file_time_type::clock::now().time_since_epoch());
+            return isoTime(std::chrono::system_clock::time_point(
+                std::chrono::duration_cast<std::chrono::system_clock::duration>(written.time_since_epoch() + apart)));
         }
 
         bool sameFile(const fs::path& a, const fs::path& b)
@@ -435,7 +438,7 @@ namespace themisto
             { ".js", "text/javascript" }, { ".json", "application/json" }, { ".xml", "application/xml" },
             { ".yml", "application/yaml" }, { ".yaml", "application/yaml" }, { ".pdf", "application/pdf" },
             { ".png", "image/png" }, { ".jpg", "image/jpeg" }, { ".jpeg", "image/jpeg" }, { ".gif", "image/gif" },
-            { ".svg", "image/svg+xml" }, { ".webp", "image/webp" }, { ".zip", "application/zip" }, { ".ipynb", "application/x-ipynb+json" }
+            { ".svg", "image/svg+xml" }, { ".webp", "image/webp" }, { ".woff2", "font/woff2" }, { ".zip", "application/zip" }, { ".ipynb", "application/x-ipynb+json" }
         };
         auto type = types.find(extensionOf(path));
         return type == types.end() ? "application/octet-stream" : type->second;

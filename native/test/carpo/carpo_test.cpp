@@ -120,6 +120,10 @@ TEST(CarpoTest, ExecuteRequestReportsARealPythonExceptionAsAStructuredError)
 
     EXPECT_EQ(reply.at("status").get<std::string>(), "error");
     EXPECT_EQ(reply.at("ename").get<std::string>(), "ZeroDivisionError");
+    // It starts at the user's code: how that came to run is not theirs to read
+    std::string traceback = reply.at("traceback").dump();
+    EXPECT_NE(traceback.find("line 1, in <module>"), std::string::npos) << traceback;
+    EXPECT_EQ(traceback.find("_carpo_"), std::string::npos) << traceback;
 }
 
 TEST(CarpoTest, ExecuteRequestSurvivesAcrossMultipleSequentialInterpreterInstances)

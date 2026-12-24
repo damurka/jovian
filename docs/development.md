@@ -9,6 +9,7 @@ vcpkg.json              native dependencies (manifest, pinned baseline)
 native/                 C++: adrastea (static lib), elara, carpo, callisto, themisto — see architecture/overview.md
 lib/                    the TypeScript package
 packages/hera/          the R kernel's own R code (built into elara)
+packages/notebook/      the notebook page (React), for `themisto --notebook`
 test/unit/lib/          TypeScript unit tests (Session against a fake WebSocket, …)
 test/integration/       end-to-end tests: real themisto + real kernels
 tools/playground/       Next.js playground (own package.json)

@@ -3,6 +3,7 @@
 #include "access.hpp"
 #include "app_proxy.hpp"
 #include "kernel_calls.hpp"
+#include "page.hpp"
 #include "python_packages.hpp"
 #include "session_asks.hpp"
 
@@ -65,11 +66,7 @@ namespace themisto
             res.status = status;
             res.set_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");
             res.set_header("Cache-Control", "no-store");
-            res.set_content("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">"
-                            "<title>Themisto</title><style>body{font:16px system-ui;margin:15vh auto;max-width:22rem;padding:0 1rem}"
-                            "input,button{font:inherit;display:block;width:100%;box-sizing:border-box;padding:.5rem;margin:.5rem 0}"
-                            "p.error{color:#b00020}</style></head><body><h1>Themisto</h1>" + body + "</body></html>",
-                            "text/html; charset=utf-8");
+            res.set_content(pageOf(body), "text/html; charset=utf-8");
         }
 
         std::string escapeHtml(const std::string& text)
@@ -144,6 +141,7 @@ namespace themisto
             m_jupyter->mount(m_server, m_options.base, [this](const httplib::Request& req) { return identify(req).value_or(Identity{ "user" }); });
         }
         if (m_options.apps) mountApps();
+        if (m_options.notebookPage) mountNotebook();
         if (hasLoginPage()) mountLogin();
         if (m_options.hub) mountHubLogin();
     }
@@ -283,7 +281,7 @@ namespace themisto
         settings.isOurToken = [this](const std::string& token) {
             return std::any_of(m_options.authenticators.begin(), m_options.authenticators.end(), [&](const auto& one) { return one->fromToken(token).has_value(); });
         };
-        settings.sendError = [](httplib::Response& res, int status, const std::string& message) { sendPage(res, status, "<p>" + message + "</p>"); };
+        settings.sendError = [](httplib::Response& res, int status, const std::string& message) { sendPage(res, status, "<h1>Not now</h1><p>" + message + "</p>"); };
         m_appProxy = std::make_unique<AppProxy>(*m_options.apps, m_activity, std::move(settings));
         m_appProxy->mount(m_server, m_route);
 
@@ -318,10 +316,12 @@ namespace themisto
     void HttpApi::mountLogin()
     {
         auto page = [this](httplib::Response& res, int status, const std::string& next, const std::string& error) {
-            sendPage(res, status, (error.empty() ? "" : "<p class=\"error\" role=\"alert\">" + error + "</p>") +
+            sendPage(res, status, "<h1>Log in to Jovian</h1><p>R, Python and Stata, ready to run.</p>" + (error.empty() ? "" : "<p class=\"error\" role=\"alert\">" + error + "</p>") +
                 "<form method=\"post\"><label for=\"password\">Password or token</label>"
                 "<input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"current-password\" autofocus required>"
-                "<input name=\"next\" type=\"hidden\" value=\"" + escapeHtml(next) + "\"><button>Log in</button></form>");
+                "<input name=\"next\" type=\"hidden\" value=\"" + escapeHtml(next) + "\"><button>Log in</button></form>"
+                "<details><summary>Where do I find it?</summary><p>Themisto prints its <code>token</code> when it starts. If you set a password, that works too. "
+                "On someone else's server, ask them.</p></details>");
         };
         m_server.Get(m_route + "login", [this, page](const httplib::Request& req, httplib::Response& res) {
             page(res, 200, localRedirect(req.get_param_value("next"), m_options.publicBase), "");
@@ -356,6 +356,31 @@ namespace themisto
         });
     }
 
+    void HttpApi::mountNotebook()
+    {
+        m_server.Get(m_route + "notebook", [this](const httplib::Request&, httplib::Response& res) { res.set_redirect(m_options.publicBase + "notebook/"); });
+        // Only a file's name, or one in assets/: no path leads anywhere else.
+        m_server.Get(m_route + R"(notebook/((?:assets/)?[A-Za-z0-9_][A-Za-z0-9_.-]*)?)", [this](const httplib::Request& req, httplib::Response& res) {
+            const std::string name = req.matches[1].matched ? req.matches[1].str() : "index.html";
+            const std::filesystem::path file = std::filesystem::path(*m_options.notebookPage) / name;
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(file, ec)) return refuse(res, 404, "there is no such page");
+            res.set_header("X-Content-Type-Options", "nosniff");
+            res.set_header("Referrer-Policy", "no-referrer");
+            // The names in assets/ change with what is in them
+            res.set_header("Cache-Control", name.starts_with("assets/") ? "private, max-age=31536000, immutable" : "no-cache");
+            // An output's HTML runs in frame.html, any script in it: as a stranger's page, whoever opens it. The page itself
+            // runs only its own scripts. ('unsafe-inline' for styles: CodeMirror's and KaTeX's.)
+            res.set_header("Content-Security-Policy", name == "frame.html"
+                ? "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; frame-ancestors 'self'; default-src 'none'; "
+                  "script-src 'unsafe-inline' 'unsafe-eval' https: blob: data:; style-src 'unsafe-inline' https:; img-src https: data: blob:; "
+                  "font-src https: data:; media-src https: data: blob:; worker-src blob: data:"
+                : "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; font-src 'self'; "
+                  "connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+            res.set_file_content(file.string(), Contents::mimeType(file));
+        });
+    }
+
     std::string HttpApi::stateCookie(const std::string& state) const
     {
         return cookieName() + "-state-" + state.substr(0, 8);
@@ -368,11 +393,11 @@ namespace themisto
             const auto expected = cookieValue(req.get_header_value("Cookie"), stateCookie(state));
             if (state.empty() || !expected || !access::tokenMatches(state, *expected))
             {
-                return sendPage(res, 400, "<p>This login did not start in this browser, or took too long.</p><p><a href=\"" + escapeHtml(m_options.publicBase) + "\">Try again</a></p>");
+                return sendPage(res, 400, "<h1>Log in again</h1><p>This login did not start in this browser, or took too long.</p><p><a href=\"" + escapeHtml(m_options.publicBase) + "\">Try again</a></p>");
             }
             auto token = m_options.hub->tokenForCode(req.get_param_value("code"));
             auto identity = token ? m_options.hub->fromToken(*token) : std::nullopt;
-            if (!identity) return sendPage(res, 403, "<p>JupyterHub does not let you use this server.</p>");
+            if (!identity) return sendPage(res, 403, "<h1>No access</h1><p>JupyterHub does not let you use this server.</p>");
             res.set_header("Set-Cookie", cookie(req, cookieName(), m_logins.add({ *identity, *token, cookieValue(req.get_header_value("Cookie"), JupyterHub::kSessionCookie).value_or("") })));
             res.set_header("Set-Cookie", cookie(req, stateCookie(state), ""));
             res.set_redirect(localRedirect(percentDecode(state.substr(state.find('.') + 1)), m_options.publicBase));
@@ -447,13 +472,14 @@ namespace themisto
             {
                 return sendJson(res, 200, { { "name", "themisto" }, { "api", kApiVersion }, { "sessions", m_registry.sessions().size() } });
             }
+            if (m_options.notebookPage) return res.set_redirect(m_options.publicBase + "notebook/");
             if (m_options.apps)
             {
                 std::string links;
                 for (const std::string& name : m_options.apps->names()) links += "<li><a href=\"apps/" + name + "/\">" + escapeHtml(name) + "</a></li>";
-                return sendPage(res, 200, links.empty() ? "<p>There are no apps yet.</p>" : "<ul>" + links + "</ul>");
+                return sendPage(res, 200, "<h1>Apps</h1>" + (links.empty() ? "<p>There are no apps yet.</p>" : "<ul>" + links + "</ul>"));
             }
-            sendPage(res, 200, "<p>The kernel supervisor is running, with " + std::to_string(m_registry.sessions().size()) +
+            sendPage(res, 200, "<h1>Themisto</h1><p>The kernel supervisor is running, with " + std::to_string(m_registry.sessions().size()) +
                                " kernel(s). It has no pages of its own: connect to it from an application" +
                                (m_options.jupyterRoot ? ", or from any that takes a Jupyter Server's address" : "") + ".</p>");
         });

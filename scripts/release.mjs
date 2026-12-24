@@ -3,11 +3,11 @@
 // docs/releasing.md and .github/workflows/release.yml.
 //
 //   node scripts/release.mjs main     --version 0.1.0
-//   node scripts/release.mjs platform --version 0.1.0 [--target win32-x64] [--from dist/native/Release]
+//   node scripts/release.mjs platform --version 0.1.0 [--target win32-x64] [--from dist/native/Release] [--page dist/notebook]
 //
 // `main` stages @scope/jovian (the TypeScript library + the hera R package);
 // `platform` stages @scope/jovian-<os>-<cpu> (the prebuilt kernels for one
-// platform, which the main package pulls in through optionalDependencies).
+// platform and the notebook page, which the main package pulls in through optionalDependencies).
 
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -137,7 +137,7 @@ export function stageMain(version, out = OUT) {
     return dir;
 }
 
-export function stagePlatform(version, target, from, out = OUT) {
+export function stagePlatform(version, target, from, out = OUT, page = join(ROOT, 'dist', 'notebook')) {
     if (!TARGETS[target]) {
         throw new Error(`unknown --target '${target}' (one of ${Object.keys(TARGETS).join(', ')})`);
     }
@@ -148,6 +148,10 @@ export function stagePlatform(version, target, from, out = OUT) {
         if (!existsSync(join(source, exe(required)))) {
             throw new Error(`${join(source, exe(required))} not found: build the native targets first.`);
         }
+    }
+
+    if (!existsSync(join(page, 'index.html'))) {
+        throw new Error(`${join(page, 'index.html')} not found: build the notebook page first (npm run build:notebook).`);
     }
 
     const dir = join(out, `${DIR_NAME}-${target}`);
@@ -165,6 +169,8 @@ export function stagePlatform(version, target, from, out = OUT) {
         if (!win) chmodSync(join(bin, name), 0o755);
         shipped.push(name);
     }
+    // Where `themisto --notebook` looks for it, whatever language started it.
+    cpSync(page, join(bin, 'notebook'), { recursive: true });
 
     writeFileSync(join(dir, 'README.md'),
         `# ${PACKAGE}-${target}\n\nPrebuilt kernels (${KERNELS.filter((k) => shipped.includes(exe(k))).join(', ')}) for ${target}.\n` +
@@ -193,10 +199,10 @@ function main() {
         } else if (command === 'platform') {
             const target = args.target ?? currentTarget();
             const from = args.from ?? join(ROOT, 'dist', 'native', 'Release');
-            const { dir, shipped } = stagePlatform(validateVersion(args.version), target, from);
-            console.log(`staged ${dir}\n  bin/: ${shipped.join(', ')}`);
+            const { dir, shipped } = stagePlatform(validateVersion(args.version), target, from, OUT, args.page && resolve(args.page));
+            console.log(`staged ${dir}\n  bin/: ${shipped.join(', ')}, notebook/`);
         } else {
-            console.error('usage: release.mjs main --version X | platform --version X [--target T] [--from DIR]');
+            console.error('usage: release.mjs main --version X | platform --version X [--target T] [--from DIR] [--page DIR]');
             process.exit(2);
         }
     } catch (error) {

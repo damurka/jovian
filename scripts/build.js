@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'child_process';
-import { existsSync, mkdirSync } from 'fs';
+import { cpSync, existsSync, mkdirSync, rmSync } from 'fs';
 import { join } from 'path';
 
 const ROOT = process.cwd();
@@ -28,7 +28,7 @@ async function main() {
         mkdirSync(DIST, { recursive: true });
     }
     
-    console.log('📦 Step 1/2: Building native targets (elara + themisto)...');
+    console.log('📦 Step 1/3: Building native targets (elara + themisto)...');
     const vcpkgRoot = process.env.VCPKG_ROOT || '';
     const toolchainFile = vcpkgRoot ? `${vcpkgRoot}/scripts/buildsystems/vcpkg.cmake` : '';
 
@@ -44,9 +44,17 @@ async function main() {
     await run('cmake', ['--build', 'dist/native', '--config', 'Release']);
     console.log('✅ Native targets built\n');
     
-    console.log('📦 Step 2/2: Building TypeScript...');
+    console.log('📦 Step 2/3: Building TypeScript...');
     await run('npx', ['tsc', '--build']);
     console.log('✅ TypeScript compiled\n');
+
+    console.log('📦 Step 3/3: Building the notebook page...');
+    await run('npm', ['run', 'build:notebook']);
+    // Beside themisto, as in the packages: `themisto --notebook` looks for it there
+    const beside = join(DIST, 'native', 'Release', 'notebook');
+    rmSync(beside, { recursive: true, force: true });
+    cpSync(join(DIST, 'notebook'), beside, { recursive: true });
+    console.log('✅ Notebook page built\n');
     
     console.log('🎉 Build complete!');
 }

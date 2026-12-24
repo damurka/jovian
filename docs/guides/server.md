@@ -19,6 +19,7 @@ It prints one line of JSON when it is ready, with its `url` and `token` (a rando
 | `--base-url <path>` | Every path starts with it (`/lab/`), for a proxy that serves several things. |
 | `--jupyter` | Also serve the [Jupyter Server API](#the-jupyter-server-api). |
 | `--root-dir <folder>` | The files that API gives access to. Default: the current folder. Implies `--jupyter`. |
+| `--notebook [folder]` | Also serve the [notebook page](#the-notebook-page), from the folder it was built to (default: `notebook` beside `themisto`, where the packages have it). Implies `--jupyter`. |
 | `--allow-origin <list>` | The web pages that may connect, separated by commas: `https://app.example.com`, `self` (pages of Themisto's own address), `*`. |
 | `--apps <path>` | Serve [Shiny apps](hosting.md): a folder of them, or a JSON file. |
 | `--max-memory-mb <n>`, `--max-running-seconds <n>`, `--max-sessions <n>` | [Limits](#limits). |
@@ -31,7 +32,7 @@ It prints one line of JSON when it is ready, with its `url` and `token` (a rando
 
 An option it does not know, or a number that makes no sense, keeps it from starting.
 
-With any of `--host`, `--port`, `--base-url`, `--jupyter`, `--root-dir`, `--allow-origin`, `--apps`, `--jupyterhub` or a password, everything is served on **one port**, the WebSockets included.
+With any of `--host`, `--port`, `--base-url`, `--jupyter`, `--notebook`, `--root-dir`, `--allow-origin`, `--apps`, `--jupyterhub` or a password, everything is served on **one port**, the WebSockets included.
 
 ## Who gets in
 
@@ -75,9 +76,13 @@ With `--jupyter`, clients of a Jupyter Server can use Themisto as one: they are 
 
 Kernels are found by their `kernel.json`, where Jupyter looks for them (`JUPYTER_PATH`, the user's data folder, Python's, the system's). Jovian's own are `jovian-r`, `jovian-python` and `jovian-stata`, offered when R, Python or Stata is installed.
 
-Not there: JupyterLab's pages (Themisto has no user interface), terminals, server extensions, and the newer `v1.kernel.websocket.jupyter.org` message format, which clients do without.
+Not there: JupyterLab's pages (Themisto has a small [page of its own](#the-notebook-page)), terminals, server extensions, and the newer `v1.kernel.websocket.jupyter.org` message format, which clients do without.
 
 `/api/contents` and `/files` give access to `--root-dir` and nothing outside it. That is a convenience, not a wall: a kernel can read any file its user can.
+
+## The notebook page
+
+With `--notebook`, Themisto also serves a page to write and run notebooks in a browser: see [The notebook page](notebook.md). In a checkout, `npm run build` puts it beside `themisto`; `npm run build:notebook` builds it alone, to `dist/notebook`, for `--notebook dist/notebook`.
 
 ## JupyterHub
 

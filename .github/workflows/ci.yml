@@ -64,6 +64,17 @@ jobs:
       - name: Unit tests
         run: npm run test:unit
 
+      - name: The notebook page (types, build, tests)
+        working-directory: packages/notebook
+        run: npm ci --ignore-scripts && npm run build && npm test
+
+      - name: Upload the notebook page
+        uses: actions/upload-artifact@v7
+        with:
+          name: notebook-page
+          path: dist/notebook
+          if-no-files-found: error
+
       - name: Upload the library
         uses: actions/upload-artifact@v7
         with:
@@ -231,6 +242,11 @@ jobs:
 
       # ---- The platform package: only when release.yml asks for it -------------
 
+      # (built here and not taken from the library job, for which this one would have to wait: it takes seconds)
+      - name: Build the notebook page, for the package
+        if: inputs.package
+        run: npm run build:notebook
+
       - name: Pack the platform package
         if: inputs.package
         shell: bash
@@ -319,6 +335,33 @@ jobs:
 
       - name: Integration tests
         run: node --test --test-force-exit test/integration/*.test.ts
+
+      # The notebook page in the machine's own Chrome (GitHub's arm64 Linux has none), on Themisto; on Linux on a real
+      # Jupyter Server as well
+      - uses: actions/download-artifact@v8
+        if: matrix.r == 'release' && matrix.target != 'linux-arm64'
+        with:
+          name: notebook-page
+          path: dist/notebook
+
+      - name: A Jupyter Server with the notebook page
+        if: matrix.r == 'release' && matrix.target == 'linux-x64'
+        run: |
+          python -m venv "$RUNNER_TEMP/jupyter"
+          "$RUNNER_TEMP/jupyter/bin/pip" install --quiet jupyter-server ipykernel
+          mkdir "$RUNNER_TEMP/notebooks"
+          TOKEN=only-for-this-job
+          "$RUNNER_TEMP/jupyter/bin/jupyter-server" --no-browser --port 8932 --ServerApp.ip=127.0.0.1 --ServerApp.root_dir="$RUNNER_TEMP/notebooks" \
+            --ServerApp.extra_static_paths="$PWD/dist/notebook" --IdentityProvider.token=$TOKEN > "$RUNNER_TEMP/jupyter.log" 2>&1 &
+          curl --silent --output /dev/null --fail --retry 60 --retry-delay 1 --retry-all-errors http://127.0.0.1:8932/api || { cat "$RUNNER_TEMP/jupyter.log"; exit 1; }
+          echo "JOVIAN_TEST_JUPYTER_URL=http://127.0.0.1:8932" >> "$GITHUB_ENV"
+          echo "JOVIAN_TEST_JUPYTER_TOKEN=$TOKEN" >> "$GITHUB_ENV"
+
+      - name: Browser tests of the notebook page
+        if: matrix.r == 'release' && matrix.target != 'linux-arm64'
+        shell: bash
+        working-directory: packages/notebook
+        run: npm ci --ignore-scripts && npm run test:browser
 
   # The packed packages, installed into an empty project and run from there, starting from an R library with nothing
   # in it -- which they must leave empty: nothing is installed for the kernel to run.

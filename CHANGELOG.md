@@ -22,6 +22,8 @@ Versions come from tags (`docs/releasing.md`); the newest is first.
 - A Python installation in a folder itself named `python` (`/opt/python`) is recognised when it is `$PYTHONHOME` or chosen.
 - **Themisto can be a server** ([guide](docs/guides/server.md)), when asked to: everything on one port, for browsers (`--allow-origin`), people (a login page, with a password or the token) and other machines (behind an HTTPS proxy). The default is as locked down as before.
 - **The Jupyter Server API** (`--jupyter`): kernels, sessions, files, for clients of a Jupyter Server.
+- **A notebook page** (`--notebook`, [guide](docs/guides/notebook.md)), opens, edits, runs and saves notebooks in a browser, with completion, help and input. It has menus, a list of all commands, an outline, the variables and their tables, undo for changes to the cells, find and replace, folding, export as a script or a web page, printing, and a view for phones; it saves by itself. Its start page shows what is running, and uploads, renames, copies, downloads, deletes and edits files. It is in the platform packages, and works on a Jupyter Server too.
+- `last_modified` in the Jupyter Server API is the same every time it is asked for, for a file that nobody writes. It could differ by a microsecond, and clients then took the file for changed by someone else.
 - **Hosting Shiny apps** (`--apps`, [guide](docs/guides/hosting.md)): Themisto serves a folder of apps to visitors, with its login or without, starts each on the first visit, starts more R processes for a busy one if allowed, starts it again when it ends under its visitors, and stops it when nobody is left.
 - **Code over plain HTTP, and background jobs:** `POST /sessions/:id/execute` answers with all that came of it, or line by line; `POST /sessions/:id/jobs`, `session.submit()` in JavaScript, runs it with nobody waiting ([Protocol](docs/protocol.md#post-sessionsidexecute-and-jobs)).
 - **Limits** on a session's memory and on how long an execution may run, and on the sessions of a user (`limits`, `--max-memory-mb`, `--max-running-seconds`, `--max-sessions`). None by default.
@@ -43,6 +45,7 @@ Versions come from tags (`docs/releasing.md`); the newest is first.
   - On Linux and macOS, `parallel::mclapply()` with output, `multiprocessing` and `os.fork()`: what children print is now part of the cell. A child that ended while the kernel was waiting for its next cell could end the kernel.
   - Python: text with lone surrogates.
   - On Linux and macOS, a kernel is no longer in Themisto's process group, nor at its terminal: `kill 0` in a cell ended the server, and `getpass.getpass()` stopped it when it was started from a terminal.
+- A Python error is told from your own code on; it used to begin with two lines from inside the kernel (`__carpo_run`).
 - Python's `getpass.getpass()` asks the client, as `input()` does, with `password: true`.
 - **In containers**, Themisto started by its name alone finds its kernels, needs no `--init`, and is not the one Linux ends when memory runs out ([guide](docs/guides/server.md#in-a-container)).
 - `GET /api` of the Jupyter Server API needs no token, as Jupyter's own does not: for health checks.
