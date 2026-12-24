@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <fstream>
 #include <map>
 #include <sstream>
+#include <system_error>
 
 #include <openssl/evp.h>
 
@@ -17,9 +19,26 @@ namespace themisto
     namespace fs = std::filesystem;
     using adrastea::json;
 
+    int statusOf(const std::error_code& why)
+    {
+        if (why == std::errc::permission_denied || why == std::errc::operation_not_permitted || why == std::errc::read_only_file_system) return 403;
+        if (why == std::errc::no_space_on_device || why == std::errc::file_too_large) return 507;
+        return 500;
+    }
+
     namespace
     {
         const char* const kCheckpointId = "checkpoint";
+
+        [[noreturn]] void refused(const std::string& what, const std::error_code& why)
+        {
+            throw ApiError(statusOf(why), what + (why ? ": " + why.message() : std::string()));
+        }
+
+        std::error_code lastError()
+        {
+            return { errno, std::generic_category() };
+        }
 
         std::string readFile(const fs::path& path)
         {
@@ -35,14 +54,16 @@ namespace themisto
         {
             const fs::path temporary = path.parent_path() / (".~" + path.filename().string() + "." + access::newToken().substr(0, 8));
             {
+                errno = 0;
                 std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
-                file.write(data.data(), static_cast<std::streamsize>(data.size()));
-                file.close();
+                if (file) file.write(data.data(), static_cast<std::streamsize>(data.size()));
+                if (file) file.close();
                 if (!file)
                 {
+                    const std::error_code why = lastError();
                     std::error_code ec;
                     fs::remove(temporary, ec);
-                    throw ApiError(500, "the file can't be written: " + path.filename().string());
+                    refused("the file can't be written: " + path.filename().string(), why);
                 }
             }
             std::error_code ec;
@@ -50,9 +71,9 @@ namespace themisto
             fs::rename(temporary, path, ec);
             if (ec)
             {
-                const std::string why = ec.message();
+                const std::error_code why = ec;
                 fs::remove(temporary, ec);
-                throw ApiError(500, "the file can't be written: " + path.filename().string() + ": " + why);
+                refused("the file can't be written: " + path.filename().string(), why);
             }
         }
 
@@ -198,6 +219,9 @@ namespace themisto
             throw ApiError(400, path + (folder ? " is a folder, not a " + type : std::string(" is not a folder")));
         }
 
+        // (reading a pipe would wait for whoever writes to it)
+        if (!folder && !fs::is_regular_file(found)) throw ApiError(400, "not a file: " + path);
+
         if (folder)
         {
             if (!withContent) return result;
@@ -226,7 +250,7 @@ namespace themisto
         std::string data = readFile(found);
         if (notebook)
         {
-            json content = json::parse(data, nullptr, false);
+            json content = adrastea::parseJson(data, false);
             if (!content.is_object()) throw ApiError(400, "not a notebook: " + path);
             result["content"] = std::move(content);
             result["format"] = "json";
@@ -253,6 +277,7 @@ namespace themisto
             return get(path, false);
         }
         if (fs::is_directory(target)) throw ApiError(400, path + " is a folder");
+        if (!created && !fs::is_regular_file(target)) throw ApiError(400, "not a file: " + path);
         if (!given.contains("content") || given["content"].is_null()) throw ApiError(400, "no content was given");
 
         const json& content = given["content"];
@@ -271,10 +296,11 @@ namespace themisto
         }
         else
         {
+            errno = 0;
             std::ofstream file(target, std::ios::binary | (chunk == 1 ? std::ios::trunc : std::ios::app));
-            file.write(data.data(), static_cast<std::streamsize>(data.size()));
-            file.close();
-            if (!file) throw ApiError(500, "the file can't be written: " + path);
+            if (file) file.write(data.data(), static_cast<std::streamsize>(data.size()));
+            if (file) file.close();
+            if (!file) refused("the file can't be written: " + path, lastError());
         }
         return get(path, false, type == "notebook" ? "notebook" : "");
     }
@@ -331,7 +357,7 @@ namespace themisto
         const fs::path checkpoint = checkpointOf(from);
         std::error_code ec;
         fs::rename(from, to, ec);
-        if (ec) throw ApiError(500, "can't rename " + path + ": " + ec.message());
+        if (ec) refused("can't rename " + path, ec);
         if (fs::is_regular_file(checkpoint, ec))
         {
             const fs::path moved = checkpointOf(to);
@@ -360,7 +386,7 @@ namespace themisto
             fs::remove(checkpointOf(found), ec);
             fs::remove(found, ec);
         }
-        if (ec) throw ApiError(500, "can't delete " + path + ": " + ec.message());
+        if (ec) refused("can't delete " + path, ec);
     }
 
     fs::path Contents::checkpointOf(const fs::path& file) const

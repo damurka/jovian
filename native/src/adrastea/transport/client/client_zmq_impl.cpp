@@ -276,7 +276,17 @@ namespace adrastea
     void ClientZmqImpl::start()
     {
         startIopubThread();
-        startHeartbeatThread();
+        try
+        {
+            startHeartbeatThread();
+        }
+        catch (const std::exception&)
+        {
+            // no thread to be had: the other one ends too, or destroying this would wait for it for ever
+            m_iopubClient.waitUntilListening();
+            p_messenger.stopIopub();
+            throw;
+        }
         m_iopubClient.waitUntilListening();
         m_heartbeatClient.waitUntilListening();
     }

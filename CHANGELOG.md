@@ -30,9 +30,23 @@ Versions come from tags (`docs/releasing.md`); the newest is first.
 - **The list of variables is remembered** until something runs, so asking again costs the kernel nothing.
 - **JupyterHub** (`--jupyterhub`): Themisto as a hub user's server, with the hub's login.
 - **An installed kernel (`kernelName`, `kernelType: 'jupyter'`) that asks for input in its first cells is heard.** About one new session in four could wait for ever at `readline()` or `input()`. A session is now ready once the kernel can reach it, up to 30 seconds, instead of half a second after it was started.
-- An installed kernel that ends while it starts, as when another program took one of the ports chosen for it, is started again on other ports, twice at most. If it still ends, creating the session is an error that says so, instead of a session with a dead kernel.
+- An installed kernel that ends while it starts, as when another program took one of the ports chosen for it, is started again on other ports, twice at most. If it still ends, creating the session is an error that says so, instead of a session with a dead kernel. That holds too when what took the port is another kernel: a new one is ready once it has answered, itself.
+- With many sessions starting at once, one could stay without an answer from its kernel, and then not be stopped: looking for a free port could cut another session's connection for good. It no longer can, and nothing waits for ever on a connection that is lost.
 - A client that is gone or stuck, and never answers when its session ends, no longer keeps memory and threads of the supervisor's for minutes.
 - A request whose JSON has a field of the wrong type is answered with 400 and the reason, not an empty 500.
+- **Themisto and its kernels withstand more.** Each of these used to end or block one of them:
+  - JSON nested very deep, in a request or a file; an address of many thousand characters (some systems); a named pipe in the served folder.
+  - Output faster than anyone reads it: it filled the memory. The kernel now waits.
+  - More sessions than there may be open files or processes: one more is refused, and the others go on. Themisto also raises its own limit of open files.
+  - R: text or variable names that are not valid UTF-8; `options(prompt = )` and `options(echo = FALSE)`; code that keeps asking for input where there is none, such as `menu()`; a `print()` of the user's own, which broke the list of variables; a native crash, after which R asked what to do for ever.
+  - On Linux and macOS, `parallel::mclapply()` with output, `multiprocessing` and `os.fork()`: what children print is now part of the cell. A child that ended while the kernel was waiting for its next cell could end the kernel.
+  - Python: text with lone surrogates.
+  - On Linux and macOS, a kernel is no longer in Themisto's process group, nor at its terminal: `kill 0` in a cell ended the server, and `getpass.getpass()` stopped it when it was started from a terminal.
+- Python's `getpass.getpass()` asks the client, as `input()` does, with `password: true`.
+- **In containers**, Themisto started by its name alone finds its kernels, needs no `--init`, and is not the one Linux ends when memory runs out ([guide](docs/guides/server.md#in-a-container)).
+- `GET /api` of the Jupyter Server API needs no token, as Jupyter's own does not: for health checks.
+- A kernel that ends while it starts is reported with what it said. A file that can't be written is answered with 403 or 507 and the reason, not always 500.
+- `themisto` refuses options it does not know and numbers out of range; it used to ignore the first, and to crash or go on with the second.
 - **On Linux and macOS, stopping Themisto with a signal** (Ctrl+C, `kill`, systemd, Docker, JupyterHub) stops its kernels first, properly; they used to be left running. On Linux they also end when Themisto is killed, as they do on Windows.
 - **On Linux and macOS, kernels and installs no longer inherit the supervisor's sockets:** a connection it closed could stay open, its client waiting, for as long as a kernel started since was running.
 - The supervisor tries another port when the one it chose for its WebSockets is taken in the meantime; it used to fail to start.

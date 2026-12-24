@@ -151,7 +151,7 @@ namespace themisto
         };
         try
         {
-            json frame = json::parse(data);
+            json frame = adrastea::parseJson(data);
             type = frame.value("type", "");
             id = frame.value("id", "");
             if (type == "execute")
@@ -256,7 +256,7 @@ namespace themisto
         try
         {
             KernelRequest request;
-            json message = json::parse(binary ? splitBuffers(data, request.buffers) : data);
+            json message = adrastea::parseJson(binary ? splitBuffers(data, request.buffers) : data);
             request.channel = message.value("channel", "shell");
             request.header = message.at("header");
             request.parentHeader = message.value("parent_header", json::object());

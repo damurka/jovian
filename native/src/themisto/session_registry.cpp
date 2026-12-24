@@ -189,7 +189,17 @@ namespace themisto
             for (const auto& [id, session] : m_sessions) ids.push_back(id);
         }
         std::vector<std::thread> stops;
-        for (const std::string& id : ids) stops.emplace_back([this, id] { stopSession(id); });
+        for (const std::string& id : ids)
+        {
+            try
+            {
+                stops.emplace_back([this, id] { stopSession(id); });
+            }
+            catch (const std::system_error&)
+            {
+                stopSession(id); // (no thread to be had)
+            }
+        }
         for (std::thread& stop : stops) stop.join();
     }
 
@@ -385,6 +395,30 @@ namespace themisto
         session.process = std::make_unique<KernelProcess>(procOptions);
         session.process->start();
         return config;
+    }
+
+    bool SessionRegistry::answers(Session& session, std::chrono::milliseconds timeout)
+    {
+        // A kernel opens all its ports before it answers anything, and answers only what is signed with its own key.
+        json header = adrastea::makeHeader("kernel_info_request", "client_user", session.id);
+        session.firstRequest = header.value("msg_id", "");
+        session.client->sendOnShell(adrastea::Message({ "client_id" }, std::move(header), json::object(), json::object(), json::object(), adrastea::buffer_sequence()));
+        const auto until = std::chrono::steady_clock::now() + timeout;
+        while (session.process->isAlive() && std::chrono::steady_clock::now() < until)
+        {
+            try
+            {
+                const auto reply = session.client->receiveOnShell(false);
+                if (reply && reply->parentHeader().value("msg_id", "") == session.firstRequest) return true;
+                if (reply) continue;
+            }
+            catch (const std::exception&)
+            {
+                // not signed with this kernel's key, so not from it
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        return false;
     }
 
     Lasting SessionRegistry::newLasting(const std::string& id, const SessionOptions& options)
@@ -666,6 +700,16 @@ namespace themisto
             }
         }
 
+        try
+        {
+            needRoom();
+        }
+        catch (const std::exception& e)
+        {
+            error = e.what();
+            return std::string();
+        }
+
         auto session = std::make_shared<Session>();
         session->id = id;
         session->options = options;
@@ -689,6 +733,11 @@ namespace themisto
         procOptions.registrationPort = m_registrationPort;
 
         adrastea::KernelConfiguration kernelConfig;
+        bool started = false;
+        const auto howItEnded = [&session] {
+            const std::string said = session->process->lastOutput();
+            return "the kernel ended while it was starting: " + session->process->describeStatus() + (said.empty() ? "" : ". It said: " + said);
+        };
         try
         {
             // Serializes "spawn kernel, then receive its registration" as one
@@ -762,6 +811,7 @@ namespace themisto
 
                 session->process = std::make_unique<KernelProcess>(procOptions);
                 session->process->start();
+                started = true;
 
                 // Lets waitForConfiguration() fail fast (a poll interval, not
                 // the full timeout) the moment this specific process dies,
@@ -778,25 +828,49 @@ namespace themisto
         catch (const std::exception& e)
         {
             error = e.what();
+            // (one that was never started has said all there is to say: no such folder, no such program)
+            if (started && !session->process->isAlive()) error = howItEnded();
             return std::string();
         }
 
-        session->zmqContext = adrastea::makeZmqContext();
         // First that the kernel listens at all. One that registered does; another Jupyter kernel is only just starting,
         // on ports that were free when it was started: when something took one since, it ends, and is given others.
         for (int attempt = 1;; ++attempt)
         {
-            session->client = adrastea::makeClientZmq(*session->zmqContext, kernelConfig);
-            if (session->client->waitForStdin(std::chrono::seconds(30), [&] { return !session->process->isAlive(); })) break;
-            if (session->process->isAlive())
+            const auto ended = [&] { return !session->process->isAlive(); };
+            bool listens = false;
+            try
             {
-                std::cerr << "[themisto] session " << id << ": the kernel does not listen yet; its first requests may be missed" << std::endl;
-                break;
+                // (its own each time: the names a client's sockets have in it are free again only some time after the client is gone)
+                session->zmqContext = adrastea::makeZmqContext();
+                session->client = adrastea::makeClientZmq(*session->zmqContext, kernelConfig);
+                listens = session->client->waitForStdin(std::chrono::seconds(30), ended);
+                if (listens || !ended())
+                {
+                    session->client->connect();
+                    session->client->start();
+                }
             }
-            error = "the kernel ended while it was starting: " + session->process->describeStatus();
+            catch (const std::exception& e)
+            {
+                error = std::string("the kernel can't be connected to: ") + e.what();
+                session->client.reset();
+                return std::string();
+            }
+            if (listens || !ended())
+            {
+                // What took a port may be another kernel, which listens too: only an answer tells that this is ours.
+                if (!listens || (options.kernelType == "jupyter" && !answers(*session, std::chrono::seconds(30))))
+                {
+                    if (!ended()) std::cerr << "[themisto] session " << id << ": the kernel does not answer yet; its first requests may be missed" << std::endl;
+                }
+                if (!ended()) break;
+                session->client->stopChannels();
+            }
+            error = howItEnded();
+            session->client.reset();
             if (options.kernelType != "jupyter" || attempt == 3) return std::string();
             std::cerr << "[themisto] session " << id << ": " << error << "; starting it again" << std::endl;
-            session->client.reset();
             try
             {
                 kernelConfig = startJupyterKernel(*session, options, procOptions);
@@ -808,8 +882,6 @@ namespace themisto
             }
             error.clear();
         }
-        session->client->connect();
-        session->client->start();
 
         // client->start() returns once its iopub and heartbeat threads listen (a stop sent before that used to
         // hang). The output channel is joined for certain once the kernel has answered the subscription with
@@ -862,7 +934,19 @@ namespace themisto
             m_sessions[id] = session;
         }
 
-        startPolling(session);
+        try
+        {
+            startPolling(session);
+        }
+        catch (const std::exception& e)
+        {
+            error = std::string("the kernel can't be listened to: ") + e.what();
+            session->polling = false;
+            session->client->stopChannels();
+            std::lock_guard<std::mutex> lock(m_sessionsMutex);
+            m_sessions.erase(id);
+            return std::string();
+        }
         if (options.limits.runningSeconds > 0) std::call_once(m_watching, [this] { inBackground([this] { watchRunning(); }); });
         return id;
     }
@@ -877,17 +961,25 @@ namespace themisto
     {
         auto* client = session->client.get();
 
-        auto relay = [session](const char* channel, adrastea::Message message) {
+        // (what came of answers()' request is nobody's)
+        const auto ours = [session](const auto& message) {
+            const json& parent = message.parentHeader();
+            return !session->firstRequest.empty() && parent.is_object() && parent.value("msg_id", json()) == session->firstRequest;
+        };
+        auto relay = [session, ours](const char* channel, adrastea::Message message) {
+            if (ours(message)) return;
             std::string type = message.header().value("msg_type", "");
             if (type == "shutdown_reply") session->answeredShutdown = true;
             session->hub->publish({ channel, std::move(type), std::make_shared<const adrastea::Message>(std::move(message)) });
         };
 
+        // Some of what is waiting: a kernel that never stops printing would else keep its replies, and its end, from being seen.
         auto drainIopub = [&]() {
-            while (client->iopubQueueSize() > 0)
+            for (int count = 0; count < 500 && client->iopubQueueSize() > 0; ++count)
             {
                 if (auto pubOpt = client->popIopubMessage())
                 {
+                    if (ours(*pubOpt)) continue;
                     std::string topic = pubOpt->topic();
                     session->hub->publish({ "iopub", std::move(topic), std::make_shared<const adrastea::PubMessage>(std::move(*pubOpt)) });
                 }
@@ -943,6 +1035,15 @@ namespace themisto
 
             if (exited)
             {
+                // The rest of what it said may still be on its way here.
+                for (int quiet = 0; quiet < 2;)
+                {
+                    quiet = client->iopubQueueSize() > 0 ? 0 : quiet + 1;
+                    drainIopub();
+                    if (quiet == 1) client->waitForActivity(std::chrono::milliseconds(5));
+                }
+                drainReplyChannels();
+
                 // stopSession()/restartSession() flag expectingExit before
                 // sending the kernel its shutdown_request, so an orderly
                 // protocol-driven exit isn't misreported as a crash.

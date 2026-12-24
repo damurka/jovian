@@ -37,7 +37,7 @@ namespace adrastea
     {
         m_contentDeferred = false;
         // as the serializer parses a frame: comments ignored, and a text that is not JSON is an error object
-        m_content = json::parse(m_contentText, nullptr, false, true);
+        m_content = parseJson(m_contentText, false, true);
         if (m_content.is_discarded())
         {
             m_content = json::object();

@@ -1,4 +1,5 @@
 #include <chrono>
+#include <iostream>
 #include <thread>
 
 #include "adrastea/guid.hpp"
@@ -36,6 +37,9 @@ namespace adrastea
         // this codebase for exactly this reason -- this was the one socket
         // type that had never picked it up.
         m_socket.set(zmq::sockopt::linger, getSocketLinger());
+        // A send waits while there is no connection to send on, by default for ever: that of a client that met something
+        // other than its kernel on the port is gone for good, and stopping its session waited here.
+        m_socket.set(zmq::sockopt::sndtimeo, 5000);
         if (!identity.empty())
         {
             m_socket.set(zmq::sockopt::routing_id, identity);
@@ -77,7 +81,7 @@ namespace adrastea
     void DealerChannel::sendMessage(zmq::multipart_t& message)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        message.send(m_socket);
+        if (!message.send(m_socket)) std::cerr << "a message for the kernel could not be sent: there is no connection to " << m_dealerEndPoint << std::endl;
     }
 
     std::optional<zmq::multipart_t> DealerChannel::receiveMessage(bool blocking)

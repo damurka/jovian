@@ -26,7 +26,7 @@ namespace themisto
         json bodyOf(const httplib::Request& req)
         {
             if (req.body.empty()) return json::object();
-            json body = json::parse(req.body, nullptr, false);
+            json body = adrastea::parseJson(req.body, false);
             if (!body.is_object()) throw ApiError(400, "the body is not a JSON object");
             return body;
         }
@@ -47,6 +47,10 @@ namespace themisto
                 catch (const ApiError& e)
                 {
                     send(res, e.status(), { { "message", e.what() }, { "reason", nullptr } });
+                }
+                catch (const std::filesystem::filesystem_error& e)
+                {
+                    send(res, statusOf(e.code()), { { "message", e.code().message() + ": " + e.path1().filename().string() }, { "reason", nullptr } });
                 }
                 catch (const std::exception& e)
                 {

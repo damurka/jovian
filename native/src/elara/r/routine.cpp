@@ -245,7 +245,7 @@ namespace elara
 
             if (type == STRSXP && XLENGTH(x) == 1 && Rf_inherits(x, "json"))
             {
-                return adrastea::json::parse(Rf_translateCharUTF8(STRING_ELT(x, 0)), nullptr, false);
+                return adrastea::parseJson(Rf_translateCharUTF8(STRING_ELT(x, 0)), false);
             }
             if (type == RAWSXP)
             {
@@ -458,7 +458,7 @@ namespace elara
         {
             if (TYPEOF(x) == STRSXP && XLENGTH(x) == 1 && attribute(x, "names") == R_NilValue)
             {
-                return adrastea::json::parse(Rf_translateCharUTF8(STRING_ELT(x, 0)));
+                return adrastea::parseJson(Rf_translateCharUTF8(STRING_ELT(x, 0)));
             }
             return sexpToJson(x, true);
         }
@@ -547,7 +547,7 @@ namespace elara
         // hera's from_json(): JSON text as an R value.
         SEXP fromJson(SEXP text_)
         {
-            auto parsed = adrastea::json::parse(Rf_translateCharUTF8(STRING_ELT(text_, 0)), nullptr, false);
+            auto parsed = adrastea::parseJson(Rf_translateCharUTF8(STRING_ELT(text_, 0)), false);
             if (parsed.is_discarded()) return R_NilValue;
             return jsonToSexp(parsed);
         }

@@ -29,6 +29,8 @@ It prints one line of JSON when it is ready, with its `url` and `token` (a rando
 | `--max-client-buffer-mb <n>` | A client that falls this far behind is disconnected (default 512; 0: never). |
 | `--hash-password` | Read a password from stdin, print its hash, and exit. |
 
+An option it does not know, or a number that makes no sense, keeps it from starting.
+
 With any of `--host`, `--port`, `--base-url`, `--jupyter`, `--root-dir`, `--allow-origin`, `--apps`, `--jupyterhub` or a password, everything is served on **one port**, the WebSockets included.
 
 ## Who gets in
@@ -87,7 +89,7 @@ c.Spawner.cmd = ['/path/to/themisto', '--jupyterhub']
 
 Themisto takes its address, its path and its secrets from the environment JupyterHub sets. People log in through the hub, only tokens the hub knows are accepted, and only for users the hub lets into that server. It tells the hub every five minutes when it was last used, a running cell counting as use, so the hub can stop idle servers (`JUPYTERHUB_ACTIVITY_INTERVAL`, in seconds, in `c.Spawner.environment` changes how often). Logging out at the hub logs that browser out of Themisto too.
 
-When the hub stops the server, the kernels are asked to end as in `stop()`; one still running code is ended after about three seconds. Checked with JupyterHub 6.3 on Linux, with its own proxy, its idle culler, named servers, a restart of the hub, a hub that stops answering, HTTPS, a `base_url`, user names with other characters (`zoë`, `o'brien`), and twelve people at once.
+When the hub stops the server, the kernels are asked to end as in `stop()`; one still running code is ended after about three seconds. Checked with JupyterHub 6.3 on Linux, with its own proxy, its idle culler, named servers, a restart of the hub, a hub that stops answering, HTTPS, a `base_url`, user names with other characters (`zoë`, `o'brien`), and twelve people at once; and on Kubernetes with KubeSpawner 7.2, where pods were deleted, killed, run out of memory and cut off from the hub.
 
 Requires JupyterHub 3 or newer. Not supported: `internal_ssl`, and access given to a group (`access:servers!group=`).
 
@@ -104,6 +106,28 @@ None is set unless you ask. A session may ask for less with `limits` (`{"memoryM
 - **`--max-sessions`**: for each user: with JupyterHub by name; everyone who has the token or the password is one user. One more is refused with 429.
 
 Shiny apps have the memory limit too, but they may run for as long as they like and count as no user's sessions.
+
+Without being asked, Themisto also holds back what would bring it down:
+
+- A kernel that prints faster than its clients can be told waits for them, instead of filling the memory.
+- A session needs about 25 open files. On Linux and macOS, Themisto raises its own limit as far as it may; when there are still too few (`ulimit -n`), one more session is refused and the others go on. So it is when a container allows too few processes.
+- JSON nested more than 500 deep, and addresses longer than 4,096 characters, are refused.
+
+## In a container
+
+Themisto can be a container's only command, with no `--init`: `themisto --host 0.0.0.0 --insecure-http --port 8888`, with a token, behind a proxy that does HTTPS. It ends promptly on `docker stop`, and collects the processes that users' code leaves behind. It works as any user, one without a name or a home included, without capabilities, and with a read-only root file system; R needs a `/tmp` it can write to.
+
+**Memory.** When the container runs out, Linux ends a process: one of the kernels, as Themisto sees to. **Kubernetes ends the whole container instead**, with everyone's sessions. Give `--max-memory-mb` a value well below the pod's limit there, and only the code that asked for too much gets an error.
+
+**Health checks.** With `--jupyter` or `--jupyterhub`, `GET /api` (after the base URL: `/user/<name>/api`) answers without a token, with nothing but the version. Without them, check that the port is open.
+
+With KubeSpawner:
+
+```python
+c.KubeSpawner.cmd = ['themisto', '--jupyterhub']
+c.KubeSpawner.mem_limit = '2G'
+c.KubeSpawner.args = ['--max-memory-mb', '1500']
+```
 
 ## Several clients on one kernel
 

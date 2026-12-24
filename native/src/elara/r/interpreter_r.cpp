@@ -33,6 +33,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -88,6 +89,39 @@ namespace elara
         return out;
     }
 
+#ifndef _WIN32
+    // After a crash (a segfault in a package's C code) an R with someone at its console asks what to do, and asks again for
+    // as long as it gets no answer: here, for ever. Told that there is nobody, it says what happened and ends.
+    constexpr int kCrashes[] = { SIGSEGV, SIGILL, SIGBUS };
+    static struct sigaction s_ofR[std::size(kCrashes)];
+
+    static void onCrash(int number, siginfo_t* info, void* context)
+    {
+        if (r::api::p_R_Interactive) *r::api::p_R_Interactive = 0;
+        for (std::size_t i = 0; i < std::size(kCrashes); ++i)
+        {
+            if (kCrashes[i] != number) continue;
+            // (does not come back from a C stack overflow, which is an error in R and no more)
+            if (s_ofR[i].sa_flags & SA_SIGINFO) s_ofR[i].sa_sigaction(number, info, context);
+            else if (s_ofR[i].sa_handler != SIG_DFL && s_ofR[i].sa_handler != SIG_IGN) s_ofR[i].sa_handler(number);
+        }
+        signal(number, SIG_DFL);
+        raise(number);
+    }
+
+    static void endOnCrash()
+    {
+        for (std::size_t i = 0; i < std::size(kCrashes); ++i)
+        {
+            struct sigaction ours {};
+            ours.sa_sigaction = onCrash;
+            sigemptyset(&ours.sa_mask);
+            ours.sa_flags = SA_SIGINFO | SA_ONSTACK;
+            sigaction(kCrashes[i], &ours, &s_ofR[i]);
+        }
+    }
+#endif
+
     void WriteConsoleEx(const char* buf, int buflen, int otype) {
         p_interpreter->writeConsole(buf, buflen, otype);
     }
@@ -103,7 +137,10 @@ namespace elara
     }
 
     int ReadConsole(const char* prompt, unsigned char* buffer, int length, int /*addtohistory*/) {
-        return p_interpreter->readConsole(prompt, buffer, length);
+        const int size = p_interpreter->readConsole(prompt, buffer, length);
+        // (here, where the jump out of this function skips nothing that needs destroying)
+        if (size < 0) r::api::p_Rf_error("asked for input again and again, and this execution doesn't allow any");
+        return size;
     }
 
     int RInterpreter::stdinInput(const char* prompt, unsigned char* buffer, int length) {
@@ -125,8 +162,10 @@ namespace elara
             // input"/EOF signal for this callback) lets R's normal
             // readline()/scan() error handling take over from here,
             // instead of risking undefined behavior.
-            publishStream("stderr", std::string("input: ") + e.what() + "\n");
-            return 0;
+            // Said once: menu(), and with it recover(), asks until it gets an answer it likes. That has to end.
+            constexpr int kPatience = 100;
+            if (m_unanswered++ == 0) publishStream("stderr", std::string("input: ") + e.what() + "\n");
+            return m_unanswered > kPatience ? -1 : 0;
         }
 
         // R's ReadConsole contract: `buffer` (of `length` bytes) receives a
@@ -368,6 +407,7 @@ namespace elara
         sigemptyset(&wake.sa_mask);
         wake.sa_flags = 0; // no SA_RESTART: the point is to interrupt the blocked call
         sigaction(SIGUSR2, &wake, nullptr);
+        endOnCrash();
 #endif
 
         adrastea::registerInterpreter(this);
@@ -443,7 +483,7 @@ namespace elara
             { "search", strings(search, R_XLEN_T_MAX) }, { "globals", strings(globals, 5000) }, { "loaded", strings(loaded, R_XLEN_T_MAX) }
         };
         UNPROTECT(3);
-        return { { "status", "ok" }, { "data", { { "text/plain", state.dump() } } }, { "metadata", adrastea::json::object() } };
+        return { { "status", "ok" }, { "data", { { "text/plain", adrastea::toText(state) } } }, { "metadata", adrastea::json::object() } };
     }
 
     static adrastea::json evalUserExpressions(const adrastea::json& user_expressions)
@@ -454,10 +494,11 @@ namespace elara
         }
 
         SEXP fn = PROTECT(evalRString(
-            "function(expr) tryCatch({"
-            "  v <- eval(parse(text = expr, keep.source = FALSE), envir = globalenv());"
-            "  c('ok', paste(utils::capture.output(print(v)), collapse = '\\n'), '')"
-            "}, error = function(e) c('error', class(e)[1], conditionMessage(e)))"));
+            // (base:: throughout: the user may have a print, or a c, of their own)
+            "function(expr) base::tryCatch({"
+            "  v <- base::eval(base::parse(text = expr, keep.source = FALSE), envir = base::globalenv());"
+            "  base::c('ok', base::paste(utils::capture.output(base::print(v)), collapse = '\\n'), '')"
+            "}, error = function(e) base::c('error', base::class(e)[1], base::conditionMessage(e)))"));
 
         for (auto it = user_expressions.begin(); it != user_expressions.end(); ++it) {
             if (it.key() == kSessionStateKey) {
@@ -654,6 +695,10 @@ namespace elara
     )
     {
         m_interruptRequested = false;
+        r::clearRInterrupt(); // (one that came while nothing was running)
+#ifndef _WIN32
+        if (r::api::p_R_Interactive) *r::api::p_R_Interactive = 1; // (onCrash(), when R could go on)
+#endif
 
         // while debugging, the cell is run from the file Jupyter clients know it by (debugInfo, dumpCell), and lines
         // with breakpoints stop: see debugger_r.cpp
@@ -707,14 +752,7 @@ namespace elara
         }
         UNPROTECT(1);
 
-        bool prompt_error = false;
-        SEXP prompt = PROTECT(evalRString("getOption('prompt')", &prompt_error));
-        if (!prompt_error && TYPEOF(prompt) == STRSXP && XLENGTH(prompt) > 0) m_topPrompt = CHAR(STRING_ELT(prompt, 0));
-        UNPROTECT(1);
-        SEXP continuePrompt = PROTECT(evalRString("getOption('continue')", &prompt_error));
-        if (!prompt_error && TYPEOF(continuePrompt) == STRSXP && XLENGTH(continuePrompt) > 0) m_continuePrompt = CHAR(STRING_ELT(continuePrompt, 0));
-        UNPROTECT(1);
-
+        m_unanswered = 0;
         m_executing = true;
         m_cell = std::move(cell);
     }
@@ -735,18 +773,36 @@ namespace elara
     //   ends with the error. (Safe because nothing here needs destroying when that jump skips it.)
     // - No cell: the server's loop turns (requests, idle work) until one comes. Once the server has stopped, the end
     //   of input: R ends, and the process with it.
+    // Whether R asks for its next line, and not some code of the user's for an answer. The prompt does not tell: it is
+    // whatever options(prompt =) says, and "" with options(echo = FALSE).
+    static bool atTopLevel()
+    {
+        static SEXP frames = R_NilValue; // base::sys.nframe(): 0 when no function is running
+        if (frames == R_NilValue) {
+            frames = r::rCall(r::baseFunction("sys.nframe"));
+            R_PreserveObject(frames);
+        }
+        int error = 0;
+        SEXP count = R_tryEval(frames, R_GlobalEnv, &error);
+        return error || TYPEOF(count) != INTSXP || INTEGER_ELT(count, 0) == 0;
+    }
+
     int RInterpreter::readConsole(const char* prompt, unsigned char* buffer, int length)
     {
-        // (R's continuation prompt too: a line R took for the start of an expression -- never one of a cell's, which
+        // (its continuation prompt too: a line R took for the start of an expression -- never one of a cell's, which
         // are parsed here -- is ended by the next)
-        bool topLevel = prompt && (m_topPrompt == prompt || m_continuePrompt == prompt);
+        const bool browsing = prompt && std::strncmp(prompt, "Browse[", 7) == 0;
+        const bool topLevel = !browsing && atTopLevel();
         // R stopped in browser() (a breakpoint, a step) with a debugger attached: the debugger answers
-        if (m_server && !topLevel && m_debugger && m_debugger->started() && prompt && std::strncmp(prompt, "Browse[", 7) == 0) {
+        if (m_server && browsing && m_debugger && m_debugger->started()) {
             return m_debugger->stopped(buffer, length);
         }
         if (!m_server || !topLevel) {
             return stdinInput(prompt, buffer, length);
         }
+        // A forked child goes on with the cell's code, as it would with a script's; an error ends it, and so does the
+        // cell's end (below): what follows is the kernel's own.
+        if (m_evaluating) adrastea::endIfForked();
         m_inTail = false;
         m_captureValue = false;
 
@@ -792,7 +848,7 @@ namespace elara
         constexpr long kIdleSliceMs = 20;
         for (;;) {
             if (m_cell) {
-                if (m_cell->checkGraphics) {
+                if (m_cell->checkGraphics && !adrastea::isForkedChild()) {
                     // a plot the expression drew, or changed (hera's .jv.graphics.after_expression())
                     m_cell->checkGraphics = false;
                     if (!m_cell->silent) {
@@ -804,9 +860,11 @@ namespace elara
                     if (evaluateNext(buffer, length)) return 1;
                     continue; // it failed
                 }
+                adrastea::endIfForked();
                 finishCell();
                 continue;
             }
+            adrastea::endIfForked();
             if (!m_server->pollOnce(kIdleSliceMs)) {
                 return 0;
             }
@@ -934,8 +992,11 @@ namespace elara
                 if (text.back() == '\n') text.pop_back();
                 publishExecutionResult(cell->executionCount, { { "text/plain", text } }, adrastea::json::object());
             }
-            cell->reply(adrastea::createSuccessfulReply(adrastea::json::array(),
-                cell->failed ? adrastea::json::object() : evalUserExpressions(cell->userExpressions)));
+            // (whatever happens here, the client is waiting for a reply)
+            adrastea::json values = adrastea::json::object();
+            try { if (!cell->failed) values = evalUserExpressions(cell->userExpressions); }
+            catch (const std::exception& e) { log::warning(std::string("user expressions: ") + e.what()); }
+            cell->reply(adrastea::createSuccessfulReply(adrastea::json::array(), std::move(values)));
         }
     }
 

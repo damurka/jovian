@@ -33,7 +33,8 @@ namespace api {
     Py_DecRef_t p_Py_DecRef = nullptr;
 
     PyUnicode_FromString_t p_PyUnicode_FromString = nullptr;
-    PyUnicode_AsUTF8String_t p_PyUnicode_AsUTF8String = nullptr;
+    PyUnicode_AsEncodedString_t p_PyUnicode_AsEncodedString = nullptr;
+    PyBytes_Size_t p_PyBytes_Size = nullptr;
     PyBytes_AsString_t p_PyBytes_AsString = nullptr;
 
     PyTuple_New_t p_PyTuple_New = nullptr;
@@ -333,7 +334,8 @@ void loadPyApi(const std::string& pythonHome) {
     resolve(handle, "Py_DecRef", p_Py_DecRef, libPath);
 
     resolve(handle, "PyUnicode_FromString", p_PyUnicode_FromString, libPath);
-    resolve(handle, "PyUnicode_AsUTF8String", p_PyUnicode_AsUTF8String, libPath);
+    resolve(handle, "PyUnicode_AsEncodedString", p_PyUnicode_AsEncodedString, libPath);
+    resolve(handle, "PyBytes_Size", p_PyBytes_Size, libPath);
     resolve(handle, "PyBytes_AsString", p_PyBytes_AsString, libPath);
 
     resolve(handle, "PyTuple_New", p_PyTuple_New, libPath);

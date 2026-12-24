@@ -73,7 +73,7 @@ namespace adrastea
     ADRASTEA_API
     std::unique_ptr<ClientZmq> makeClientZmq(Context& context,
             const KernelConfiguration& config,
-            json::error_handler_t eh = json::error_handler_t::strict);
+            json::error_handler_t eh = json::error_handler_t::replace);
 }
 
 #endif

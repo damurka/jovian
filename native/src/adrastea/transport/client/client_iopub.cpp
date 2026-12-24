@@ -12,6 +12,15 @@
 namespace adrastea
 {
 
+    namespace
+    {
+        // What may wait for popIopubMessage() before no more is received
+        constexpr std::size_t kMaxQueuedBytes = 32u << 20;
+        constexpr std::size_t kMaxQueuedMessages = 20'000;
+        // and in ZeroMQ
+        constexpr int kMaxWaitingMessages = 200;
+    }
+
     ClientIopub::ClientIopub(zmq::context_t& context,
         const KernelConfiguration& config,
         ClientZmqImpl* client)
@@ -23,8 +32,9 @@ namespace adrastea
         , p_clientImpl(client)
     {
         m_iopubEndPoint = getEndPoint(config.m_transport, config.m_ip, config.m_iopubPort);
-        // Never drop output (see server/publisher.cpp).
-        m_iopub.set(zmq::sockopt::rcvhwm, 0);
+        // Output is never dropped (see server/publisher.cpp), and does not pile up here either: while too much waits, no
+        // more is read from the connection, and the rest waits in the kernel that makes it.
+        m_iopub.set(zmq::sockopt::rcvhwm, kMaxWaitingMessages);
         m_iopub.connect(m_iopubEndPoint);
         m_iopub.set(zmq::sockopt::subscribe, "");
         initSocket(m_controller, getControllerEndPoint("iopub"));
@@ -64,7 +74,8 @@ namespace adrastea
         std::lock_guard<std::mutex> guard(m_queueMutex);
         if (!m_messageQueue.empty())
         {
-            PubMessage msg = std::move(m_messageQueue.front());
+            PubMessage msg = std::move(m_messageQueue.front().first);
+            m_queuedBytes -= m_messageQueue.front().second;
             m_messageQueue.pop();
             return msg;
         }
@@ -99,13 +110,22 @@ namespace adrastea
 
         while (true)
         {
-            zmq::poll(&items[0], 2, std::chrono::milliseconds(-1));
+            bool full;
+            {
+                std::lock_guard<std::mutex> guard(m_queueMutex);
+                full = m_queuedBytes >= kMaxQueuedBytes || m_messageQueue.size() >= kMaxQueuedMessages;
+            }
+            items[0].revents = 0;
+            if (full) zmq::poll(&items[1], 1, std::chrono::milliseconds(2));
+            else zmq::poll(&items[0], 2, std::chrono::milliseconds(-1));
             try
             {
                 if (items[0].revents & ZMQ_POLLIN)
                 {
                     zmq::multipart_t wire_msg;
                     wire_msg.recv(m_iopub);
+                    std::size_t bytes = 0;
+                    for (const zmq::message_t& part : wire_msg) bytes += part.size();
                     PubMessage msg = p_clientImpl->deserializeIopub(wire_msg);
                     if (msg.header().value("msg_type", "") == "iopub_welcome")
                     {
@@ -115,7 +135,8 @@ namespace adrastea
                     }
                     {
                         std::lock_guard<std::mutex> guard(m_queueMutex);
-                        m_messageQueue.push(std::move(msg));
+                        m_messageQueue.emplace(std::move(msg), bytes);
+                        m_queuedBytes += bytes;
                     }
                     // one signal however many messages are queued before the waiter wakes
                     if (!m_signalled.exchange(true))

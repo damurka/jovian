@@ -96,6 +96,10 @@ namespace themisto
         // unambiguous "not available" sentinel.
         std::int64_t pid() const;
 
+        // The last lines the kernel wrote to its stdout and stderr (at most a few thousand characters), for telling
+        // why it ended.
+        std::string lastOutput();
+
         // Current resident/working-set memory, in bytes -- nullopt if it
         // couldn't be determined (process not running, or platform support
         // isn't implemented; see kernel_process.cpp's per-platform
@@ -133,6 +137,8 @@ namespace themisto
         std::mutex m_pumpMutex;
         std::condition_variable m_pumpEnded;
         bool m_pumpExited = false;
+        static constexpr std::size_t kLastOutput = 1500;
+        std::string m_lastOutput; // (under m_pumpMutex)
 
 #ifdef _WIN32
         void* m_processHandle = nullptr;
@@ -147,6 +153,15 @@ namespace themisto
         mutable int m_exitStatus = 0;
 #endif
     };
+
+#ifndef _WIN32
+    // Many systems let a program have 1024 files open unless it asks for more, and each session takes about twenty.
+    // (The programs we start get what we were given.)
+    void raiseFileLimit();
+#endif
+
+    // Throws when hardly any more files can be opened: ZeroMQ ends the program when it can't open one.
+    void needRoom();
 }
 
 #endif

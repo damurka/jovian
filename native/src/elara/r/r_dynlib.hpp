@@ -155,6 +155,7 @@ extern "C" {
     using SET_VECTOR_ELT_t = SEXP (*)(SEXP, R_xlen_t, SEXP);
     using LOGICAL_ELT_t = int (*)(SEXP, R_xlen_t);
     using INTEGER_ELT_t = int (*)(SEXP, R_xlen_t);
+    using Rf_error_t = void (*)(const char*, ...);
     using Rf_protect_t = SEXP (*)(SEXP);
     using Rf_unprotect_t = void (*)(int);
     // for converting R values to and from JSON (routine.cpp)
@@ -269,6 +270,7 @@ namespace elara { namespace r { namespace api {
     extern SET_VECTOR_ELT_t p_SET_VECTOR_ELT;
     extern LOGICAL_ELT_t p_LOGICAL_ELT;
     extern INTEGER_ELT_t p_INTEGER_ELT;
+    extern Rf_error_t p_Rf_error; // (called as api::p_Rf_error: R's own Rf_error is declared as one that does not return)
     extern Rf_protect_t p_Rf_protect;
     extern Rf_unprotect_t p_Rf_unprotect;
     extern TYPEOF_t p_TYPEOF;

@@ -46,7 +46,11 @@ namespace adrastea
     void ClientHeartbeat::sendHeartbeatMessage()
     {
         zmq::message_t ping_msg("ping", 4);
-        m_heartbeat.send(ping_msg, zmq::send_flags::none);
+        if (m_heartbeat.send(ping_msg, zmq::send_flags::dontwait)) return;
+        // There is no connection to send on, and will be none: it is gone for good once it met something other than the
+        // kernel on that port. Waiting for one would keep the session from stopping.
+        m_heartbeat.connect(m_heartbeatEndPoint);
+        m_heartbeat.send(ping_msg, zmq::send_flags::dontwait);
     }
 
     bool ClientHeartbeat::waitForAnswer(long timeout)

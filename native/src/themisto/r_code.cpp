@@ -264,7 +264,7 @@ namespace themisto
         if (!answer.is_object() || answer.value("status", "") != "ok") return std::nullopt;
         const json data = answer.value("data", json::object());
         const json text = data.is_object() ? data.value("text/plain", json()) : json();
-        const json state = text.is_string() ? json::parse(text.get<std::string>(), nullptr, false) : json();
+        const json state = text.is_string() ? adrastea::parseJson(text.get<std::string>(), false) : json();
         if (!state.is_object()) return std::nullopt;
 
         RSessionState result;

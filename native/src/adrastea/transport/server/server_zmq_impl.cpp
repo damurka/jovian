@@ -3,6 +3,7 @@
 #include "handshaking.hpp"
 #include "server_zmq_impl.hpp"
 #include "../common/middleware_impl.hpp"
+#include "../common/signals.hpp"
 #include "../common/zmq_serializer.hpp"
 
 namespace adrastea
@@ -120,6 +121,7 @@ namespace adrastea
         std::lock_guard<std::mutex> lock(m_watchMutex);
         if (!m_watchThread.joinable())
         {
+            SignalsLater signals;
             m_watchThread = std::thread(&ServerZmqImpl::watchControl, this);
         }
         m_watching = true;
@@ -192,6 +194,7 @@ namespace adrastea
                     std::lock_guard<std::mutex> lock(m_busyMutex);
                     if (!m_busyThread.joinable())
                     {
+                        SignalsLater signals;
                         m_busyThread = std::thread(&ServerZmqImpl::answerBusyRequests, this);
                     }
                     m_busyQueue.push_back(std::move(msg));
@@ -240,16 +243,19 @@ namespace adrastea
 
     void ServerZmqImpl::startPublisherThread()
     {
+        SignalsLater signals;
         m_iopubThread = Thread(&Publisher::run, &m_publisher);
     }
 
     void ServerZmqImpl::startHeartbeatThread()
     {
+        SignalsLater signals;
         m_hbThread = Thread(&Heartbeat::run, &m_heartbeat);
     }
 
     void ServerZmqImpl::stopChannels()
     {
+        SignalsLater signals;
         zmq::message_t stop_msg("stop", 4);
         zmq::message_t response;
 
@@ -274,6 +280,7 @@ namespace adrastea
 
     auto ServerZmqImpl::pollChannels(long timeout) -> std::optional<message_channel>
     {
+        SignalsLater signals;
         // Held for the whole poll: a busy-shell reply still being sent from
         // the busy thread (sendShell()) must not use the shell socket at the
         // same time. That is why callers poll with a bounded timeout.
@@ -332,6 +339,7 @@ namespace adrastea
     void ServerZmqImpl::sendShell(Message message)
     {
         zmq::multipart_t wire_msg = ZmqSerializer::serialize(std::move(message), *p_auth, m_errorHandler);
+        SignalsLater signals;
         std::lock_guard<std::recursive_mutex> control(m_controlMutex);
         wire_msg.send(m_shell);
     }
@@ -339,6 +347,7 @@ namespace adrastea
     void ServerZmqImpl::sendControl(Message message)
     {
         zmq::multipart_t wire_msg = ZmqSerializer::serialize(std::move(message), *p_auth, m_errorHandler);
+        SignalsLater signals;
         std::lock_guard<std::recursive_mutex> control(m_controlMutex);
         wire_msg.send(m_controller);
     }
@@ -346,6 +355,7 @@ namespace adrastea
     std::optional<Message> ServerZmqImpl::sendStdin(Message message)
     {
         zmq::multipart_t wire_msg = ZmqSerializer::serialize(std::move(message), *p_auth, m_errorHandler);
+        SignalsLater signals(true); // (the user may interrupt a cell that asks for input)
         wire_msg.send(m_stdin);
         zmq::multipart_t wire_reply;
         // Block until a response to the input request is received.
@@ -363,8 +373,14 @@ namespace adrastea
 
     void ServerZmqImpl::publish(PubMessage message, channel)
     {
+        // (a status is not output: interrupting what prints must not wait for room)
+        if (message.header().value("msg_type", "") != "status") m_publisher.waitForRoom();
         zmq::multipart_t wire_msg = ZmqSerializer::serializeIopub(std::move(message), *p_auth, m_errorHandler);
+        std::size_t bytes = 0;
+        for (const zmq::message_t& part : wire_msg) bytes += part.size();
+        SignalsLater signals;
         std::lock_guard<std::mutex> lock(m_publishMutex);
+        m_publisher.published(bytes);
         // Without waiting: the queue to the publisher thread is unbounded, so this can only be refused once that
         // thread's end is gone (the kernel is shutting down), and a message with nobody to take it is dropped
         // rather than blocking the thread that published it, for good.
@@ -373,6 +389,7 @@ namespace adrastea
 
     void ServerZmqImpl::abortQueue(const listener& l, long polling_interval)
     {
+        SignalsLater signals;
         // What the watcher already read and set aside is queued too.
         for (;;)
         {

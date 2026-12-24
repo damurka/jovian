@@ -19,12 +19,12 @@ namespace adrastea
         , m_controller(context, zmq::socket_type::rep)
         , m_serializeIopubMsgCb(std::move(serialize_iopub_msg_cb))
     {
-        // No high-water mark on the IOPub path (here, the listener below, the
-        // kernel-side PUB in server_zmq_impl.cpp and the client's SUB): at
-        // the default of 1000 queued messages a PUB/XPUB silently drops
-        // output when the reader falls behind -- measured losing a few of
-        // 100 000 messages at ~45 000/s. A burst is queued in memory instead.
-        m_publisher.set(zmq::sockopt::sndhwm, 0);
+        // Nothing on the IOPub path is dropped: by default a PUB/XPUB does so, silently, with 1000 messages queued for a
+        // reader that has fallen behind -- measured losing a few of 100 000 messages at ~45 000/s. This one says that it
+        // has no room instead (send()); the listener below and the kernel-side PUSH (server_zmq_impl.cpp) queue what
+        // comes meanwhile, up to waitForRoom()'s limit.
+        m_publisher.set(zmq::sockopt::sndhwm, 200);
+        m_publisher.set(zmq::sockopt::xpub_nodrop, true);
         m_listener.set(zmq::sockopt::rcvhwm, 0);
         initSocket(m_publisher, transport, ip, port);
         // Set xpub_verbose option to 1 to pass all subscription messages (not only unique ones).
@@ -57,6 +57,60 @@ namespace adrastea
         return getSocketPort(m_publisher);
     }
 
+    void Publisher::waitForRoom()
+    {
+        std::unique_lock<std::mutex> lock(m_roomMutex);
+        while (m_waitingBytes > kMaxWaitingBytes && std::chrono::steady_clock::now() - m_lastSent < kStuck)
+        {
+            m_room.wait_for(lock, std::chrono::milliseconds(100));
+        }
+    }
+
+    void Publisher::published(std::size_t bytes)
+    {
+        std::lock_guard<std::mutex> lock(m_roomMutex);
+        if (m_waitingBytes == 0) m_lastSent = std::chrono::steady_clock::now(); // (nobody was late until now)
+        m_waitingBytes += bytes;
+    }
+
+    void Publisher::sent(std::size_t bytes)
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_roomMutex);
+            m_waitingBytes -= bytes;
+            m_lastSent = std::chrono::steady_clock::now();
+        }
+        m_room.notify_all();
+    }
+
+    void Publisher::answerStop()
+    {
+        zmq::multipart_t wire_msg;
+        wire_msg.recv(m_controller);
+        wire_msg.send(m_controller);
+    }
+
+    bool Publisher::send(zmq::multipart_t& message)
+    {
+        const auto began = std::chrono::steady_clock::now();
+        while (!message.empty())
+        {
+            const zmq::send_flags more = message.size() > 1 ? zmq::send_flags::sndmore : zmq::send_flags::none;
+            if (m_publisher.send(*message.begin(), more | zmq::send_flags::dontwait))
+            {
+                message.pop();
+                continue;
+            }
+            // One of the subscribers has no room. If it takes nothing at all, the others are not to wait for it for ever:
+            // from then on everything is queued for it.
+            if (std::chrono::steady_clock::now() - began > kStuck) m_publisher.set(zmq::sockopt::sndhwm, 0);
+            zmq::pollitem_t stop = { m_controller, 0, ZMQ_POLLIN, 0 };
+            zmq::poll(&stop, 1, std::chrono::milliseconds(1));
+            if (stop.revents & ZMQ_POLLIN) return false;
+        }
+        return true;
+    }
+
     void Publisher::run()
     {
         zmq::pollitem_t items[] = {
@@ -73,15 +127,19 @@ namespace adrastea
             {
                 zmq::multipart_t wire_msg;
                 wire_msg.recv(m_listener);
-                wire_msg.send(m_publisher);
+                std::size_t bytes = 0;
+                for (const zmq::message_t& part : wire_msg) bytes += part.size();
+                if (!send(wire_msg))
+                {
+                    answerStop();
+                    break;
+                }
+                sent(bytes);
             }
 
             if (items[1].revents & ZMQ_POLLIN)
             {
-                // stop message
-                zmq::multipart_t wire_msg;
-                wire_msg.recv(m_controller);
-                wire_msg.send(m_controller);
+                answerStop();
                 break;
             }
 
@@ -113,7 +171,11 @@ namespace adrastea
                         PubMessage p_msg = createPubMessage(topic);
                         zmq::multipart_t iopub_welcome_wire_msg = m_serializeIopubMsgCb(std::move(p_msg));
                         // Send the `iopub_welcome` message
-                        iopub_welcome_wire_msg.send(m_publisher);
+                        if (!send(iopub_welcome_wire_msg))
+                        {
+                            answerStop();
+                            break;
+                        }
                     }
                     else
                     {

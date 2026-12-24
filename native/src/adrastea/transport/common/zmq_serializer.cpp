@@ -33,7 +33,7 @@ namespace adrastea
             const char* buf = msg.data<const char>();
             try {
                 // Use the ignore_cb parameter to ignore invalid UTF-8 characters
-                j = json::parse(buf, buf + msg.size(), nullptr, false, true);
+                j = parseJson({ buf, msg.size() }, false, true);
             } catch (const json::parse_error& e) {
                 // If parsing still fails, create a fallback JSON object
                 j = json::object();

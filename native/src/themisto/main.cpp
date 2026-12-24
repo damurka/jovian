@@ -13,12 +13,15 @@
 // used to wait for), just via stdout instead of Node IPC since this process
 // isn't a Node child anymore.
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <mutex>
+#include <set>
 #include <future>
 #include <iostream>
 #include <csignal>
@@ -34,7 +37,11 @@
 #ifndef _WIN32
 #include <cerrno>
 #include <fcntl.h>
+#include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #endif
 
 #include "adrastea/json.hpp"
@@ -44,6 +51,7 @@
 #include "auth.hpp"
 #include "http_api.hpp"
 #include "jupyterhub.hpp"
+#include "kernel_process.hpp"
 #include "kernelspecs.hpp"
 #include "python_packages.hpp"
 #include "session_registry.hpp"
@@ -76,6 +84,43 @@ namespace
         return args;
     }
 
+    // A switch or an option misspelled must not go unnoticed: a limit would not be there, say.
+    void checkNames(int argc, char* argv[])
+    {
+        static const std::set<std::string> known = {
+            "allow-origin", "apps", "base-url", "find", "hash-password", "history-days", "history-dir", "home", "host", "idle-shutdown-minutes",
+            "insecure-http", "install", "jupyter", "jupyterhub", "kernel-exe", "max-client-buffer-mb", "max-memory-mb", "max-running-seconds",
+            "max-sessions", "min-version", "no-auth", "no-busy-helper", "port", "python-kernel-exe", "registration-ip", "replay-buffer-mb",
+            "root-dir", "stata-kernel-exe", "warm-kernels"
+        };
+        bool afterOption = false;
+        for (int i = 1; i < argc; ++i)
+        {
+            const std::string arg = argv[i];
+            const bool option = arg.starts_with("--");
+            const std::string name = option ? arg.substr(2, arg.find('=') - 2) : "";
+            if (option ? !known.count(name) : !afterOption) throw std::invalid_argument("there is no option " + arg);
+            afterOption = option && arg.find('=') == std::string::npos;
+        }
+    }
+
+    // The number given with an option, or `otherwise` when it is not given.
+    long long numberOf(const std::unordered_map<std::string, std::string>& args, const std::string& name, long long otherwise, long long least, long long most)
+    {
+        const auto given = args.find(name);
+        if (given == args.end()) return otherwise;
+        const std::string& text = given->second;
+        long long value = 0;
+        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+        if (error != std::errc() || end != text.data() + text.size() || value < least || value > most)
+        {
+            throw std::invalid_argument("--" + name + " takes a number from " + std::to_string(least) + " to " + std::to_string(most) + ", not '" + text + "'");
+        }
+        return value;
+    }
+
+    constexpr long long kMostMegabytes = 1 << 24; // 16 TB
+
     long currentProcessId()
     {
 #ifdef _WIN32
@@ -85,9 +130,33 @@ namespace
 #endif
     }
 
+    // This program's own file. Not what it was called by: found on the PATH (as in a container), that is only its name.
+    std::filesystem::path ownPath(const char* argv0)
+    {
+#ifdef _WIN32
+        std::vector<wchar_t> name(32768);
+        const DWORD length = GetModuleFileNameW(nullptr, name.data(), static_cast<DWORD>(name.size()));
+        if (length > 0 && length < name.size()) return std::wstring(name.data(), length);
+#elif defined(__APPLE__)
+        std::vector<char> name(4096);
+        auto size = static_cast<std::uint32_t>(name.size());
+        std::error_code ec;
+        if (_NSGetExecutablePath(name.data(), &size) == 0)
+        {
+            const auto real = std::filesystem::canonical(name.data(), ec);
+            if (!ec) return real;
+        }
+#else
+        std::error_code ec;
+        const auto real = std::filesystem::read_symlink("/proc/self/exe", ec);
+        if (!ec) return real;
+#endif
+        return std::filesystem::absolute(argv0);
+    }
+
     std::string siblingExePath(const char* argv0, const char* name)
     {
-        std::filesystem::path selfDir = std::filesystem::absolute(argv0).parent_path();
+        const std::filesystem::path selfDir = ownPath(argv0).parent_path();
 #ifdef _WIN32
         return (selfDir / (std::string(name) + ".exe")).string();
 #else
@@ -121,10 +190,10 @@ namespace
     {
         themisto::ServerOptions options;
         if (args.count("host")) options.host = args["host"];
-        if (args.count("port")) options.port = std::stoi(args["port"]);
+        options.port = static_cast<int>(numberOf(args, "port", options.port, 0, 65535));
         if (args.count("base-url")) options.base = args["base-url"];
         std::vector<std::string> origins = args.count("allow-origin") ? splitList(args["allow-origin"]) : std::vector<std::string>();
-        if (args.count("max-client-buffer-mb")) options.maxQueuedBytes = std::stoul(args["max-client-buffer-mb"]) << 20;
+        options.maxQueuedBytes = static_cast<std::size_t>(numberOf(args, "max-client-buffer-mb", static_cast<long long>(options.maxQueuedBytes >> 20), 0, kMostMegabytes)) << 20;
 
         const bool noAuth = args.count("no-auth") > 0;
         const char* passwordHash = std::getenv("THEMISTO_PASSWORD_HASH");
@@ -190,6 +259,45 @@ namespace
     }
 }
 
+#ifdef __linux__
+namespace
+{
+    // The first process of a container is also the parent of every process whose own parent ends -- what a kernel's
+    // code left running -- and has to take note when they end, or they stay, as "defunct", until no process can be
+    // started any more. So there it does only that, and Themisto is a process of its own under it, which it passes
+    // the signals on to and ends with. (What `docker run --init` adds; most containers are started without.)
+    // Returns in Themisto only.
+    void beContainerInit()
+    {
+        if (getpid() != 1) return;
+        sigset_t all, before;
+        sigfillset(&all);
+        sigprocmask(SIG_SETMASK, &all, &before);
+        const pid_t themisto = fork();
+        if (themisto <= 0) // (or there can't be two: on as the only one)
+        {
+            sigprocmask(SIG_SETMASK, &before, nullptr);
+            return;
+        }
+        for (;;)
+        {
+            int number = 0;
+            if (sigwait(&all, &number) != 0) continue;
+            if (number != SIGCHLD)
+            {
+                kill(themisto, number);
+                continue;
+            }
+            int status = 0;
+            for (pid_t ended; (ended = waitpid(-1, &status, WNOHANG)) > 0;)
+            {
+                if (ended == themisto) _exit(WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status));
+            }
+        }
+    }
+}
+#endif
+
 #ifndef _WIN32
 namespace
 {
@@ -223,7 +331,30 @@ namespace
 }
 #endif
 
+namespace
+{
+    int run(int argc, char* argv[]);
+}
+
 int main(int argc, char* argv[])
+{
+#ifdef __linux__
+    beContainerInit();
+#endif
+    try
+    {
+        return run(argc, argv);
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << "[themisto] FATAL: " << e.what() << std::endl;
+        std::_Exit(1); // (threads may have been started)
+    }
+}
+
+namespace
+{
+int run(int argc, char* argv[])
 {
 #ifndef _WIN32
     // A supervisor that outlives the client that started it (persistent
@@ -231,6 +362,7 @@ int main(int argc, char* argv[])
     // that must fail quietly, not kill the process.
     std::signal(SIGPIPE, SIG_IGN);
 #endif
+    checkNames(argc, argv);
     auto args = parseArgs(argc, argv);
 
     // Prints what THEMISTO_PASSWORD_HASH takes, for the password on stdin (not
@@ -325,32 +457,23 @@ int main(int argc, char* argv[])
 
     themisto::SessionRegistry registry(kernelExePaths, registrationIp,
         // --replay-buffer-mb N: how much output is kept for a session nobody is attached to
-        args.count("replay-buffer-mb") ? std::stoul(args["replay-buffer-mb"]) << 20 : themisto::SessionHub::kDefaultReplayBytes);
+        static_cast<std::size_t>(numberOf(args, "replay-buffer-mb", themisto::SessionHub::kDefaultReplayBytes >> 20, 0, kMostMegabytes)) << 20);
+#ifndef _WIN32
+    themisto::raiseFileLimit();
+#endif
     // --no-busy-helper: completion and inspection wait for a busy R session's cell, with no helper R process to answer
     registry.useBusyHelpers(!args.count("no-busy-helper"));
     // --max-memory-mb N, --max-running-seconds N: what each session's kernel may use, and each of its executions take;
     // --max-sessions N: how many sessions a user may have
-    try
-    {
-        const auto limit = [&](const char* name) {
-            const long long value = args.count(name) ? std::stoll(args[name]) : 0;
-            if (args.count(name) && value <= 0) throw std::invalid_argument(name);
-            return value;
-        };
-        registry.setLimits({ limit("max-memory-mb"), limit("max-running-seconds") }, static_cast<std::size_t>(limit("max-sessions")));
-    }
-    catch (const std::exception&)
-    {
-        std::cerr << "[themisto] FATAL: --max-memory-mb, --max-running-seconds and --max-sessions take a number above 0" << std::endl;
-        return 1;
-    }
+    registry.setLimits({ numberOf(args, "max-memory-mb", 0, 1, kMostMegabytes), numberOf(args, "max-running-seconds", 0, 1, 1'000'000'000) },
+                       static_cast<std::size_t>(numberOf(args, "max-sessions", 0, 1, 1'000'000)));
     // --history-dir DIR: what sessions ran is kept there too, for --history-days N after the last of it (30)
     if (args.count("history-dir"))
     {
         try
         {
             if (args["history-dir"].empty()) throw std::invalid_argument("--history-dir needs a folder");
-            const long days = args.count("history-days") ? std::stol(args["history-days"]) : 30;
+            const long long days = numberOf(args, "history-days", 30, 0, 36'500);
             registry.keepHistoryIn(std::make_shared<themisto::HistoryStore>(std::filesystem::path(args["history-dir"]), std::chrono::hours(24 * days)));
         }
         catch (const std::exception& e)
@@ -361,20 +484,7 @@ int main(int argc, char* argv[])
     }
     registry.startRegistrationListener();
     // --warm-kernels N: that many kernels wait, started, for sessions to come
-    if (args.count("warm-kernels"))
-    {
-        try
-        {
-            const long count = std::stol(args["warm-kernels"]);
-            if (count < 0 || count > 32) throw std::invalid_argument("warm-kernels");
-            if (count > 0) registry.keepWarm(static_cast<std::size_t>(count));
-        }
-        catch (const std::exception&)
-        {
-            std::cerr << "[themisto] FATAL: --warm-kernels takes a number, 32 at most" << std::endl;
-            return 1;
-        }
-    }
+    if (const long long count = numberOf(args, "warm-kernels", 0, 0, 32); count > 0) registry.keepWarm(static_cast<std::size_t>(count));
 
     // The token every client request must carry (access.hpp). The parent
     // may choose it (JOVIAN_SUPERVISOR_TOKEN: in the environment, which other
@@ -392,7 +502,7 @@ int main(int argc, char* argv[])
     // has been connected, or made a request, for N minutes and no kernel is
     // at work. For a supervisor
     // left running so a client can reconnect (a persistent SessionManager).
-    long idleShutdownMinutes = args.count("idle-shutdown-minutes") ? std::stol(args["idle-shutdown-minutes"]) : 0;
+    const long long idleShutdownMinutes = numberOf(args, "idle-shutdown-minutes", 0, 0, 10'000'000);
 
     themisto::Activity activity;
 
@@ -503,4 +613,5 @@ int main(int argc, char* argv[])
     std::cout.flush();
     std::cerr.flush();
     std::_Exit(0);
+}
 }

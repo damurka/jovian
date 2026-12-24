@@ -232,6 +232,9 @@ namespace themisto
         // with, removed when the session goes (empty for the others).
         std::filesystem::path connectionFile;
 
+        // The msg_id of what answers() asked, "" when it didn't.
+        std::string firstRequest;
+
         ~Session();
 
         void emitKernelExit(const std::string& reason) { hub->notify(SessionEvent::KernelExited, reason); }
@@ -416,6 +419,9 @@ namespace themisto
         // fresh key), starts the kernel's own command with it, and returns the
         // configuration to connect with -- the kernel binds those ports itself.
         adrastea::KernelConfiguration startJupyterKernel(Session& session, const SessionOptions& options, KernelProcessOptions procOptions);
+
+        // Asks the kernel what it is, and waits for its answer: false when it ends first, or in the end.
+        static bool answers(Session& session, std::chrono::milliseconds timeout);
 
         // Serializes every stop/restart operation targeting a given session
         // id against every other one targeting the *same* id (a fresh id

@@ -22,6 +22,14 @@ namespace adrastea
     ADRASTEA_API bool registerInterpreter(Interpreter* interpreter);
     ADRASTEA_API Interpreter& getInterpreter();
 
+    // Whether this process is a forked child of the kernel (mclapply(), multiprocessing): it runs the user's code,
+    // but is not the kernel.
+    ADRASTEA_API bool isForkedChild() noexcept;
+
+    // Ends this process if it is one: a child that comes back from the cell it was forked in (os.fork() without
+    // os._exit()) must not go on to answer for the kernel, nor take its connections down.
+    ADRASTEA_API void endIfForked();
+
     struct ADRASTEA_API ExecuteRequestConfig
     {
         bool silent;
@@ -193,6 +201,14 @@ namespace adrastea
     private:
 
         void flushStreamsLocked();
+        void publishStreamLocked(const std::string& name, const std::string& text);
+
+        // What a forked child (mclapply(), multiprocessing, os.fork()) prints: a child has none of this process's
+        // threads, so it can send nothing itself. It writes to a pipe, which this process reads and publishes.
+        void listenToChildren();
+        void readChildrenLocked();
+        std::string m_childText; // read, and not yet a whole record
+        std::thread m_childReader;
         void streamFlusherLoop();
 
         // Text waiting to go out, one entry per stream (stdout, stderr), in

@@ -193,6 +193,16 @@ def __carpo_input(prompt=""):
 
 _carpo_builtins.input = __carpo_input
 
+# getpass's own asks the terminal the server was started from, or nobody.
+import getpass as _carpo_getpass
+
+
+def __carpo_password(prompt="Password: ", stream=None, **_ignored):
+    return __carpo_native_password(str(prompt))
+
+
+_carpo_getpass.getpass = __carpo_password
+
 
 # Interrupts (PyErr_SetInterrupt, and a real SIGINT on POSIX) are ignored by
 # Python unless SIGINT has its Python-level handler -- which Py_Initialize()
@@ -275,7 +285,10 @@ def __carpo_run(code, g):
     except BaseException as e:
         status = "error"
         ename = type(e).__name__
-        evalue = str(e)
+        try:
+            evalue = str(e)
+        except BaseException:
+            evalue = "<unprintable " + ename + ">"
         tb_lines = traceback.format_exception(type(e), e, e.__traceback__)
     return (status, has_result, result_repr, ename, evalue, tb_lines)
 
@@ -541,14 +554,15 @@ __carpo_version = "%d.%d.%d" % (sys.version_info.major, sys.version_info.minor, 
         std::string pyUnicodeToStdString(PyObject* strObj)
         {
             if (!strObj) return std::string();
-            py::Ref bytesObj(PyUnicode_AsUTF8String(strObj));
+            // (half of a surrogate pair, which UTF-8 has no place for, as Python shows it: \ud800)
+            py::Ref bytesObj(PyUnicode_AsEncodedString(strObj, "utf-8", "backslashreplace"));
             if (!bytesObj)
             {
                 PyErr_Clear();
                 return std::string();
             }
             char* raw = PyBytes_AsString(bytesObj.get());
-            return raw ? std::string(raw) : std::string();
+            return raw ? std::string(raw, static_cast<std::size_t>(PyBytes_Size(bytesObj.get()))) : std::string();
         }
 
         // Only meant for failures in OUR OWN bootstrap plumbing (a bug in
@@ -647,7 +661,7 @@ __carpo_version = "%d.%d.%d" % (sys.version_info.major, sys.version_info.minor, 
         // user's code sees an ordinary catchable exception raised from
         // input(), structured by __carpo_run's own except clause like any
         // other.
-        PyObject* carpoNativeInput(PyObject* /*self*/, PyObject* args)
+        PyObject* askClient(PyObject* args, bool password)
         {
             std::string prompt = pyUnicodeToStdString(PyTuple_GetItem(args, 0));
             std::string value;
@@ -657,7 +671,7 @@ __carpo_version = "%d.%d.%d" % (sys.version_info.major, sys.version_info.minor, 
             PyThreadState* saved = PyEval_SaveThread();
             try
             {
-                value = adrastea::blockingInputRequest(prompt, false, p_interpreter && p_interpreter->allowsStdin());
+                value = adrastea::blockingInputRequest(prompt, password, p_interpreter && p_interpreter->allowsStdin());
             }
             catch (const std::exception& e)
             {
@@ -673,7 +687,18 @@ __carpo_version = "%d.%d.%d" % (sys.version_info.major, sys.version_info.minor, 
             return PyUnicode_FromString(value.c_str());
         }
 
+        PyObject* carpoNativeInput(PyObject* /*self*/, PyObject* args)
+        {
+            return askClient(args, false);
+        }
+
+        PyObject* carpoNativePassword(PyObject* /*self*/, PyObject* args)
+        {
+            return askClient(args, true);
+        }
+
         PyMethodDef kInputDef = { "__carpo_native_input", carpoNativeInput, CARPO_PY_METH_VARARGS, nullptr };
+        PyMethodDef kPasswordDef = { "__carpo_native_password", carpoNativePassword, CARPO_PY_METH_VARARGS, nullptr };
     }
 
     PyInterpreter* getPyInterpreter()
@@ -740,13 +765,15 @@ __carpo_version = "%d.%d.%d" % (sys.version_info.major, sys.version_info.minor, 
         py::Ref stdoutFn(PyCFunction_NewEx(&kWriteStdoutDef, nullptr, nullptr));
         py::Ref stderrFn(PyCFunction_NewEx(&kWriteStderrDef, nullptr, nullptr));
         py::Ref inputFn(PyCFunction_NewEx(&kInputDef, nullptr, nullptr));
-        if (!stdoutFn || !stderrFn || !inputFn)
+        py::Ref passwordFn(PyCFunction_NewEx(&kPasswordDef, nullptr, nullptr));
+        if (!stdoutFn || !stderrFn || !inputFn || !passwordFn)
         {
             throw std::runtime_error(describePythonError("Could not create Carpo's native stdout/stderr/input callbacks"));
         }
         PyDict_SetItemString(bootstrapGlobals.get(), "__carpo_native_write_stdout", stdoutFn.get());
         PyDict_SetItemString(bootstrapGlobals.get(), "__carpo_native_write_stderr", stderrFn.get());
         PyDict_SetItemString(bootstrapGlobals.get(), "__carpo_native_input", inputFn.get());
+        PyDict_SetItemString(bootstrapGlobals.get(), "__carpo_native_password", passwordFn.get());
 
         py::Ref bootstrapResult(PyRun_String(
             kBootstrapSource, CARPO_PY_FILE_INPUT, bootstrapGlobals.get(), bootstrapGlobals.get()));

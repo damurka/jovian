@@ -97,6 +97,9 @@ namespace themisto
 
     namespace
     {
+        // As long as a file's may be on Linux
+        constexpr std::size_t kMaxPath = 4096;
+
         ServerOptions completed(ServerOptions options)
         {
             if (options.publicBase.empty()) options.publicBase = escapePath(options.base);
@@ -148,6 +151,12 @@ namespace themisto
     HttpApi::HandlerResponse HttpApi::admit(const httplib::Request& req, httplib::Response& res)
     {
         if (m_options.hub && !m_options.hub->version().empty()) res.set_header("X-JupyterHub-Version", m_options.hub->version());
+        // The library matches the path with std::regex, which goes a call deeper for every character.
+        if (req.path.size() > kMaxPath)
+        {
+            refuse(res, 414, "the address is too long");
+            return HandlerResponse::Handled;
+        }
         const std::string origin = req.get_header_value("Origin");
         const std::string host = req.get_header_value("Host");
         if (!origin.empty())
@@ -175,7 +184,9 @@ namespace themisto
 
         // What someone not logged in yet needs
         const bool open = (hasLoginPage() && req.path == m_options.base + "login") ||
-                          (m_options.hub && req.path == percentDecode(m_options.hub->settings().callbackUrl));
+                          (m_options.hub && req.path == percentDecode(m_options.hub->settings().callbackUrl)) ||
+                          // the version, as a Jupyter Server gives it to anyone: what a health check (Kubernetes') asks for
+                          (m_jupyter && req.method == "GET" && req.path == m_options.base + "api");
         if (open || isPublicApp(req)) return HandlerResponse::Unhandled;
 
         if (identify(req))
@@ -286,7 +297,7 @@ namespace themisto
         });
         m_server.Put(m_route + "hosting/apps/([^/]+)", [this, text](const httplib::Request& req, httplib::Response& res) {
             sendAnswer(res, [&] {
-                m_options.apps->put(req.matches[1], json::parse(req.body, nullptr, false));
+                m_options.apps->put(req.matches[1], adrastea::parseJson(req.body, false));
                 return text(m_options.apps->about(req.matches[1]));
             });
         });
@@ -317,7 +328,7 @@ namespace themisto
         });
         // A form (from the page above: goes on to `next`) or JSON {"password": ...} (answered with JSON).
         m_server.Post(m_route + "login", [this, page](const httplib::Request& req, httplib::Response& res) {
-            const json body = json::parse(req.body, nullptr, false);
+            const json body = adrastea::parseJson(req.body, false);
             const bool form = !body.is_object();
             const std::string next = localRedirect(req.get_param_value("next"), m_options.publicBase);
             auto fail = [&](int status, const std::string& why) {
@@ -469,7 +480,7 @@ namespace themisto
             {
                 if (!req.body.empty())
                 {
-                    body = json::parse(req.body);
+                    body = adrastea::parseJson(req.body);
                 }
             }
             catch (const std::exception&)
@@ -538,7 +549,7 @@ namespace themisto
                 json body;
                 try
                 {
-                    body = json::parse(req.body);
+                    body = adrastea::parseJson(req.body);
                 }
                 catch (const std::exception&)
                 {
@@ -552,7 +563,7 @@ namespace themisto
             std::string id = m_registry.restartSession(req.matches[1], error, newOptions);
             if (id.empty())
             {
-                sendJson(res, 500, { { "error", error } });
+                sendJson(res, error == "session not found" ? 404 : 500, { { "error", error } });
                 return;
             }
             auto session = m_registry.getSession(id);
@@ -588,14 +599,14 @@ namespace themisto
         // A method of hera's, the body being its arguments: var_list, pkg_list, is_installed, help_url, ...
         m_server.Post(m_route + R"(sessions/([^/]+)/r/([a-z_]+))", [this](const httplib::Request& req, httplib::Response& res) {
             sendAnswer(res, [&] {
-                const json args = req.body.empty() ? json::object() : json::parse(req.body);
+                const json args = req.body.empty() ? json::object() : adrastea::parseJson(req.body);
                 return prepare(m_registry, askOf(req, "r", { { "method", req.matches[2].str() }, { "args", args } }))();
             });
         });
 
         // A Shiny app from a directory: answered once it takes connections. The session is busy with it from then on.
         m_server.Post(m_route + R"(sessions/([^/]+)/shiny)", [this](const httplib::Request& req, httplib::Response& res) {
-            sendAnswer(res, [&] { return prepare(m_registry, askOf(req, "shiny", json::parse(req.body)))(); });
+            sendAnswer(res, [&] { return prepare(m_registry, askOf(req, "shiny", adrastea::parseJson(req.body)))(); });
         });
     }
 
@@ -610,7 +621,7 @@ namespace themisto
         const auto text = [](const json& value) { return value.dump(-1, ' ', false, json::error_handler_t::replace); };
         // {"code", "id"?, "stream"?, and the options of an "execute" frame}
         const auto bodyOf = [](const httplib::Request& req) {
-            json body = json::parse(req.body, nullptr, false);
+            json body = adrastea::parseJson(req.body, false);
             if (!body.is_object()) throw CallError(400, "invalid JSON body");
             if (!body.contains("code") || !body["code"].is_string()) throw CallError(400, "code is missing");
             return body;
@@ -739,7 +750,7 @@ namespace themisto
         using Install = std::function<json(const json& request, const InstallReport& report)>;
         auto mount = [this](const std::string& path, Install install) {
             m_server.Post(m_route + path, [this, install](const httplib::Request& req, httplib::Response& res) {
-                json request = json::parse(req.body, nullptr, false);
+                json request = adrastea::parseJson(req.body, false);
                 if (!request.is_object()) return sendJson(res, 400, { { "error", "invalid JSON body" } });
                 res.set_header("Cache-Control", "no-store");
                 res.set_header("X-Accel-Buffering", "no");

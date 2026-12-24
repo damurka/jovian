@@ -478,7 +478,7 @@ namespace callisto
                     adrastea::json answer = it.key() == ".callisto_dataset"
                                                 ? describeDataset()
                                                 : readData(adrastea::json::parse(expr.empty() ? "{}" : expr));
-                    results[it.key()] = { { "status", "ok" }, { "data", { { "text/plain", answer.dump() } } },
+                    results[it.key()] = { { "status", "ok" }, { "data", { { "text/plain", adrastea::toText(answer) } } },
                         { "metadata", adrastea::json::object() } };
                 }
                 catch (const std::exception& e)

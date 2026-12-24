@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 
 #include "adrastea/json.hpp"
 
@@ -19,6 +20,9 @@ namespace themisto
     private:
         int m_status;
     };
+
+    // 403 for what the system does not allow, 507 when there is no room, else 500.
+    int statusOf(const std::error_code& why);
 
     // The files under one folder, as a Jupyter Server's contents API gives
     // them (https://jupyter-server.readthedocs.io, "contents"): any file, as

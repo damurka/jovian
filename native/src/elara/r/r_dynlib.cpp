@@ -50,6 +50,7 @@ namespace api {
     SET_VECTOR_ELT_t p_SET_VECTOR_ELT = nullptr;
     LOGICAL_ELT_t p_LOGICAL_ELT = nullptr;
     INTEGER_ELT_t p_INTEGER_ELT = nullptr;
+    Rf_error_t p_Rf_error = nullptr;
     Rf_protect_t p_Rf_protect = nullptr;
     Rf_unprotect_t p_Rf_unprotect = nullptr;
     TYPEOF_t p_TYPEOF = nullptr;
@@ -309,6 +310,7 @@ void loadRApi() {
     resolve(handle, "Rf_length", p_Rf_length, libPath);
     resolve(handle, "Rf_lang1", p_Rf_lang1, libPath);
     resolve(handle, "Rf_ScalarInteger", p_Rf_ScalarInteger, libPath);
+    resolve(handle, "Rf_error", p_Rf_error, libPath);
     resolve(handle, "Rf_ScalarLogical", p_Rf_ScalarLogical, libPath);
     resolve(handle, "Rf_inherits", p_Rf_inherits, libPath);
     resolve(handle, "R_ParseVector", p_R_ParseVector, libPath);

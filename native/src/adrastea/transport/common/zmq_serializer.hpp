@@ -15,7 +15,7 @@ namespace adrastea
 
         static zmq::multipart_t serialize(Message&& msg,
             const Authentication& auth,
-            json::error_handler_t error_handler = json::error_handler_t::strict);
+            json::error_handler_t error_handler = json::error_handler_t::replace);
 
         // defer_large_content: a content frame of kDeferredContentBytes or more is kept as its text and parsed
         // only if something reads content() (Message::contentText()), provided it is one line of valid UTF-8.
@@ -26,7 +26,7 @@ namespace adrastea
 
         static zmq::multipart_t serializeIopub(PubMessage&& msg,
             const Authentication& auth,
-            json::error_handler_t error_handler = json::error_handler_t::strict);
+            json::error_handler_t error_handler = json::error_handler_t::replace);
 
         static PubMessage deserializeIopub(zmq::multipart_t& wire_msg,
             const Authentication& auth,

@@ -93,7 +93,8 @@ extern "C" {
     using Py_DecRef_t = void (*)(PyObject*);
 
     using PyUnicode_FromString_t = PyObject* (*)(const char*);
-    using PyUnicode_AsUTF8String_t = PyObject* (*)(PyObject*);
+    using PyUnicode_AsEncodedString_t = PyObject* (*)(PyObject*, const char*, const char*);
+    using PyBytes_Size_t = Py_ssize_t (*)(PyObject*);
     using PyBytes_AsString_t = char* (*)(PyObject*);
 
     using PyTuple_New_t = PyObject* (*)(Py_ssize_t);
@@ -160,7 +161,8 @@ namespace carpo { namespace py { namespace api {
     extern Py_DecRef_t p_Py_DecRef;
 
     extern PyUnicode_FromString_t p_PyUnicode_FromString;
-    extern PyUnicode_AsUTF8String_t p_PyUnicode_AsUTF8String;
+    extern PyUnicode_AsEncodedString_t p_PyUnicode_AsEncodedString;
+    extern PyBytes_Size_t p_PyBytes_Size;
     extern PyBytes_AsString_t p_PyBytes_AsString;
 
     extern PyTuple_New_t p_PyTuple_New;
@@ -224,7 +226,8 @@ namespace carpo { namespace py { namespace api {
 #define Py_DecRef (*::carpo::py::api::p_Py_DecRef)
 
 #define PyUnicode_FromString (*::carpo::py::api::p_PyUnicode_FromString)
-#define PyUnicode_AsUTF8String (*::carpo::py::api::p_PyUnicode_AsUTF8String)
+#define PyUnicode_AsEncodedString (*::carpo::py::api::p_PyUnicode_AsEncodedString)
+#define PyBytes_Size (*::carpo::py::api::p_PyBytes_Size)
 #define PyBytes_AsString (*::carpo::py::api::p_PyBytes_AsString)
 
 #define PyTuple_New (*::carpo::py::api::p_PyTuple_New)

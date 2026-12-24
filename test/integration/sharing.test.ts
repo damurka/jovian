@@ -108,6 +108,31 @@ test('sharing kernels', { skip: !canRun && 'themisto, elara or R is missing' }, 
         assert.strictEqual(readFileSync(ends, 'utf8'), 'xxx');
     });
 
+    await t.test('another program\'s kernel on the ports chosen for one is not taken for it', async () => {
+        const { argv } = JSON.parse(readFileSync(join(kernels, 'kernels', 'test-r', 'kernel.json'), 'utf8')) as { argv: string[] };
+        const began = join(kernels, 'began');
+        // the first time, a kernel with another key has the ports, and the one started ends a little later
+        const script = `
+            const file = process.argv[1], first = !fs.existsSync(${JSON.stringify(began)});
+            fs.appendFileSync(${JSON.stringify(began)}, 'x');
+            if (first) fs.writeFileSync(file + '.other', JSON.stringify({ ...JSON.parse(fs.readFileSync(file)), key: 'another' }));
+            const kernel = child_process.spawn(${JSON.stringify(argv[0])}, ${JSON.stringify(argv.slice(1))}.map((arg) => arg === 'FILE' ? file + (first ? '.other' : '') : arg), { stdio: 'inherit' });
+            kernel.on('exit', () => { if (first) fs.rmSync(file + '.other'); process.exit(first ? 1 : 0); });
+            if (first) setTimeout(() => kernel.kill('SIGKILL'), 2500);`.replace(/"\{connection_file\}"/g, '"FILE"');
+        mkdirSync(join(kernels, 'kernels', 'test-taken'));
+        writeFileSync(join(kernels, 'kernels', 'test-taken', 'kernel.json'), JSON.stringify({
+            argv: [process.execPath, '-e', script, '{connection_file}'], display_name: 'Taken', language: 'R', interrupt_mode: 'message'
+        }));
+        const { sessionId } = await server.json('/sessions', 'POST', { kernelName: 'test-taken' });
+        const a = await attach(sessionId);
+        a.send(execute('1', 'cat(6 * 7)'));
+        await a.finished('1');
+        assert.strictEqual(a.output('1'), '42');
+        assert.strictEqual(readFileSync(began, 'utf8'), 'xx');
+        assert.ok(!a.frames.some((frame) => frame.msg_type === 'kernel_info_reply'), 'what Themisto asked is not for clients');
+        await server.fetch(`/sessions/${sessionId}`, { method: 'DELETE' });
+    });
+
     await t.test('a client that does not answer a Close is not waited for', async () => {
         const open = await Themisto.start(['--port', '0', '--jupyter', '--root-dir', temporaryFolder()]); // whose WebSockets are on the HTTP port
         t.after(() => open.stop());

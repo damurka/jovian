@@ -456,7 +456,7 @@ namespace elara
         adrastea::json described = routines::sexpToJson(listElement(result, "result"), false);
         SEXP child = listElement(result, "child");
         adrastea::json body = {
-            {"result", described.is_string() ? described.get<std::string>() : described.dump()},
+            {"result", described.is_string() ? described.get<std::string>() : adrastea::toText(described)},
             {"variablesReference", child == R_NilValue ? 0 : reference(child)}};
         UNPROTECT(2);
         return response(req, true, body);

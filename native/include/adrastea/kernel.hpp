@@ -41,7 +41,7 @@ namespace adrastea
             server_builder sbuilder,
             history_manager_ptr HistoryManager = makeInMemoryHistoryManager(),
             logger_ptr logger = nullptr,
-            json::error_handler_t eh = json::error_handler_t::strict);
+            json::error_handler_t eh = json::error_handler_t::replace);
 
         Kernel(const std::string& user_name,
             context_ptr context,
@@ -49,7 +49,7 @@ namespace adrastea
             server_builder sbuilder,
             history_manager_ptr HistoryManager = makeInMemoryHistoryManager(),
             logger_ptr logger = nullptr,
-            json::error_handler_t eh = json::error_handler_t::strict);
+            json::error_handler_t eh = json::error_handler_t::replace);
 
         ~Kernel();
 

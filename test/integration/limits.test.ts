@@ -11,7 +11,7 @@ test('a limit that is no number is refused at the start', { skip }, () => {
     for (const args of [['--max-sessions', '0'], ['--max-memory-mb', 'much'], ['--max-running-seconds', '-1']]) {
         const result = spawnSync(THEMISTO, args, { env: { ...process.env, JOVIAN_SUPERVISOR_TOKEN: TOKEN }, encoding: 'utf8', timeout: 20_000 });
         assert.strictEqual(result.status, 1, args.join(' '));
-        assert.match(result.stderr, /a number above 0/);
+        assert.match(result.stderr, /takes a number from 1 /);
     }
 });
 
