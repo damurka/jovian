@@ -154,6 +154,14 @@ namespace themisto
             lock.unlock();
             std::string error;
             std::string id = m_registry.createSession(kind.options, error, [this] { return m_drop.load(); });
+            // The first thing a kernel runs takes it far longer than the next (Python loads what it needs for it only
+            // then: 150 ms, and up to a second on a Mac). So it is what a session will be given it with, now.
+            if (!m_drop && !id.empty() && !m_registry.handOver(id, kind.options, [this] { return m_drop.load(); }))
+            {
+                m_registry.stopSession(id);
+                id.clear();
+                error = "it did not run its first code";
+            }
             if (m_drop && !id.empty())
             {
                 m_registry.stopSession(id);

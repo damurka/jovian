@@ -25,7 +25,7 @@ Versions come from tags (`docs/releasing.md`); the newest is first.
 - **Hosting Shiny apps** (`--apps`, [guide](docs/guides/hosting.md)): Themisto serves a folder of apps to visitors, with its login or without, starts each on the first visit, starts more R processes for a busy one if allowed, starts it again when it ends under its visitors, and stops it when nobody is left.
 - **Code over plain HTTP, and background jobs:** `POST /sessions/:id/execute` answers with all that came of it, or line by line; `POST /sessions/:id/jobs`, `session.submit()` in JavaScript, runs it with nobody waiting ([Protocol](docs/protocol.md#post-sessionsidexecute-and-jobs)).
 - **Limits** on a session's memory and on how long an execution may run, and on the sessions of a user (`limits`, `--max-memory-mb`, `--max-running-seconds`, `--max-sessions`). None by default.
-- **Kernels kept warm** (`warmKernels`, `--warm-kernels`): a session like an earlier one is there at once. Off by default.
+- **Kernels kept warm** (`warmKernels`, `--warm-kernels`): a session like an earlier one is there at once, its first cell included. Off by default.
 - **History on disk** (`history`, `--history-dir`), for sessions that are gone: `manager.savedHistories()`. Off by default.
 - **The list of variables is remembered** until something runs, so asking again costs the kernel nothing.
 - **JupyterHub** (`--jupyterhub`): Themisto as a hub user's server, with the hub's login.
