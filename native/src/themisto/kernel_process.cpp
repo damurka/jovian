@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <system_error>
 #include <vector>
+#include <algorithm>
 #include <condition_variable>
 #include <mutex>
 
@@ -25,8 +26,16 @@
 #include <fcntl.h>
 #include <fstream>
 #include <signal.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <functional>
+#include <future>
+#include <thread>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#endif
 #endif
 
 namespace themisto
@@ -52,6 +61,67 @@ namespace themisto
 
     namespace
     {
+#ifndef _WIN32
+        // A program we start gets our standard streams and nothing else. With the sockets it would get too, a connection
+        // we close stays open for as long as it lives, and so does our port once we have ended.
+        // (Called between fork() and exec(), where little else than system calls may be used.)
+        // How many files this program could have open when it was started: what the ones it starts get
+        rlimit s_filesBefore{};
+
+        void closeOnExec()
+        {
+#if defined(__linux__) && defined(SYS_close_range)
+            constexpr unsigned closeRangeCloexec = 4; // CLOSE_RANGE_CLOEXEC: Linux 5.11
+            if (syscall(SYS_close_range, 3u, ~0u, closeRangeCloexec) == 0) return;
+#endif
+            const long most = sysconf(_SC_OPEN_MAX);
+            const int end = most < 0 ? 65536 : static_cast<int>(std::min(most, 65536L));
+            for (int fd = 3; fd < end; ++fd) fcntl(fd, F_SETFD, FD_CLOEXEC);
+        }
+#endif
+
+#ifdef __linux__
+        // "Ends when its parent does" (PR_SET_PDEATHSIG) means the thread that forked it, and the ones that serve requests
+        // come and go: kernels are started by one that stays.
+        class SpawningThread
+        {
+        public:
+            static void run(const std::function<void()>& start)
+            {
+                static SpawningThread& thread = *new SpawningThread; // (never destroyed: it has to be the last to go)
+                std::packaged_task<void()> task(start);
+                auto done = task.get_future();
+                {
+                    std::lock_guard<std::mutex> lock(thread.m_mutex);
+                    thread.m_tasks.push_back(&task);
+                }
+                thread.m_changed.notify_one();
+                done.get(); // throws what `start` threw
+            }
+
+        private:
+            SpawningThread()
+            {
+                std::thread([this] {
+                    std::unique_lock<std::mutex> lock(m_mutex);
+                    for (;;)
+                    {
+                        m_changed.wait(lock, [this] { return !m_tasks.empty(); });
+                        std::packaged_task<void()> task = std::move(*m_tasks.front());
+                        m_tasks.erase(m_tasks.begin());
+                        lock.unlock();
+                        task();
+                        lock.lock();
+                    }
+                }).detach();
+            }
+
+            std::mutex m_mutex;
+            std::condition_variable m_changed;
+            std::vector<std::packaged_task<void()>*> m_tasks;
+        };
+#endif
+
         std::string quoteArg(const std::string& value)
         {
             // Minimal Windows-style quoting -- arguments here are always
@@ -214,6 +284,58 @@ namespace themisto
         }
     }
 
+#ifndef _WIN32
+    void raiseFileLimit()
+    {
+        rlimit files{};
+        if (getrlimit(RLIMIT_NOFILE, &files) != 0) return;
+        s_filesBefore = files;
+#ifdef __APPLE__
+        constexpr rlim_t enough = 10240; // (OPEN_MAX: it refuses more)
+#else
+        constexpr rlim_t enough = 65536;
+#endif
+        files.rlim_cur = std::max(files.rlim_cur, files.rlim_max == RLIM_INFINITY ? enough : std::min(files.rlim_max, enough));
+        setrlimit(RLIMIT_NOFILE, &files);
+    }
+#endif
+
+#ifdef __linux__
+    namespace
+    {
+        // How many more threads and processes the container (its cgroup) may have; none said: a great many.
+        long long threadsLeft()
+        {
+            std::string line, group;
+            std::ifstream groups("/proc/self/cgroup");
+            while (std::getline(groups, line))
+            {
+                if (line.starts_with("0::")) group = line.substr(3);
+            }
+            const std::filesystem::path folder = "/sys/fs/cgroup" + (group == "/" ? std::string() : group);
+            long long most = 0, now = 0;
+            if (!(std::ifstream(folder / "pids.max") >> most) || !(std::ifstream(folder / "pids.current") >> now)) return 1'000'000;
+            return most - now;
+        }
+    }
+#endif
+
+    void needRoom()
+    {
+#ifndef _WIN32
+        rlimit files{};
+        if (getrlimit(RLIMIT_NOFILE, &files) != 0 || files.rlim_cur == RLIM_INFINITY) return;
+        const int next = dup(STDERR_FILENO); // (the lowest number that is free)
+        const bool few = next < 0 ? errno == EMFILE : static_cast<rlim_t>(next) + 60 > files.rlim_cur;
+        if (next >= 0) close(next);
+        if (few) throw std::runtime_error("too many files are open for another session (at most " + std::to_string(files.rlim_cur) + ", see ulimit -n)");
+#ifdef __linux__
+        // (a kernel has a dozen threads, and its session some more here)
+        if (threadsLeft() < 16) throw std::runtime_error("too many processes and threads are running for another session (the container's limit, --pids-limit)");
+#endif
+#endif
+    }
+
     KernelProcess::KernelProcess(const KernelProcessOptions& options) : m_options(options)
     {
         // Absolute, because a relative kernel path would stop resolving the
@@ -255,11 +377,17 @@ namespace themisto
         // The pump reads until the pipe's end of file (the kernel ended and nothing else holds its end), or,
         // once kill() clears m_running, until what is already in the pipe is read: it never blocks in a read
         // that only a child of the kernel's could end. A line is written as soon as it is complete.
-        auto relay = [label](std::string& carry) {
+        auto say = [this, label](const std::string& line) {
+            std::cerr << "[" << label << "] " << line << std::endl;
+            std::lock_guard<std::mutex> lock(m_pumpMutex);
+            m_lastOutput += line.substr(0, kLastOutput) + "\n";
+            if (m_lastOutput.size() > 2 * kLastOutput) m_lastOutput.erase(0, m_lastOutput.find('\n', m_lastOutput.size() - kLastOutput) + 1);
+        };
+        auto relay = [say](std::string& carry) {
             std::size_t pos;
             while ((pos = carry.find('\n')) != std::string::npos)
             {
-                std::cerr << "[" << label << "] " << carry.substr(0, pos) << std::endl;
+                say(carry.substr(0, pos));
                 carry.erase(0, pos + 1);
             }
         };
@@ -271,10 +399,11 @@ namespace themisto
         {
             std::lock_guard<std::mutex> lock(m_pumpMutex);
             m_pumpExited = false;
+            m_lastOutput.clear();
         }
 #ifdef _WIN32
         HANDLE handle = static_cast<HANDLE>(readHandle);
-        m_outputThread = std::thread([this, handle, label, relay, ended]() {
+        m_outputThread = std::thread([this, handle, say, relay, ended]() {
             char buffer[4096];
             std::string carry;
             for (;;)
@@ -292,16 +421,13 @@ namespace themisto
                 if (!m_running) break;
                 Sleep(10);
             }
-            if (!carry.empty())
-            {
-                std::cerr << "[" << label << "] " << carry << std::endl;
-            }
+            if (!carry.empty()) say(carry);
             CloseHandle(handle);
             ended();
         });
 #else
         int fd = static_cast<int>(reinterpret_cast<intptr_t>(readHandle));
-        m_outputThread = std::thread([this, fd, label, relay, ended]() {
+        m_outputThread = std::thread([this, fd, say, relay, ended]() {
             char buffer[4096];
             std::string carry;
             for (;;)
@@ -319,14 +445,20 @@ namespace themisto
                 if (ready < 0 && errno != EINTR) break;
                 if (!m_running) break;
             }
-            if (!carry.empty())
-            {
-                std::cerr << "[" << label << "] " << carry << std::endl;
-            }
+            if (!carry.empty()) say(carry);
             close(fd);
             ended();
         });
 #endif
+    }
+
+    std::string KernelProcess::lastOutput()
+    {
+        std::unique_lock<std::mutex> lock(m_pumpMutex);
+        m_pumpEnded.wait_for(lock, std::chrono::milliseconds(500), [this] { return m_pumpExited; });
+        std::string text = m_lastOutput;
+        while (!text.empty() && (text.back() == '\n' || text.back() == ' ')) text.pop_back();
+        return text;
     }
 
     // The last of the kernel's output is relayed, not dropped: the pump is given a moment to reach the pipe's end
@@ -478,6 +610,23 @@ namespace themisto
         {
             AssignProcessToJobObject(job, static_cast<HANDLE>(m_processHandle));
         }
+        // A job of its own inside that one. It lasts for as long as a process is in it: the handle is not kept.
+        if (m_options.memoryLimitBytes > 0)
+        {
+            HANDLE limited = CreateJobObjectA(nullptr, nullptr);
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION info{};
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_JOB_MEMORY;
+            info.JobMemoryLimit = static_cast<SIZE_T>(m_options.memoryLimitBytes);
+            const bool set = limited && SetInformationJobObject(limited, JobObjectExtendedLimitInformation, &info, sizeof(info)) &&
+                             AssignProcessToJobObject(limited, static_cast<HANDLE>(m_processHandle));
+            if (limited) CloseHandle(limited);
+            if (!set)
+            {
+                startOutputPump(readHandle);
+                kill();
+                throw std::runtime_error("the kernel's memory could not be limited");
+            }
+        }
 
         startOutputPump(readHandle);
     }
@@ -499,6 +648,11 @@ namespace themisto
     bool KernelProcess::interrupt()
     {
         return m_interruptEvent && isAlive() && SetEvent(static_cast<HANDLE>(m_interruptEvent));
+    }
+
+    void KernelProcess::terminate()
+    {
+        if (m_processHandle) TerminateProcess(static_cast<HANDLE>(m_processHandle), 1);
     }
 
     void KernelProcess::kill()
@@ -582,6 +736,18 @@ namespace themisto
     void KernelProcess::start()
     {
         validateWorkingDirectory(m_options.workingDirectory);
+#ifdef __linux__
+        SpawningThread::run([this] { spawn(); });
+#else
+        spawn();
+#endif
+    }
+
+    void KernelProcess::spawn()
+    {
+#ifdef __linux__
+        const pid_t supervisor = getpid();
+#endif
         std::vector<std::string> argStorage = { m_options.kernelExePath };
         for (const auto& arg : commandArguments(m_options))
         {
@@ -635,11 +801,32 @@ namespace themisto
         }
         if (pid == 0)
         {
-            close(pipeFds[0]);
-            close(execStatusFds[0]);
+            // Away from our terminal and our process group: code that asks the terminal for a password would stop us
+            // too (a background job's SIGTTOU goes to the whole group), and one that signals its group end us.
+            setsid();
+#ifdef __linux__
+            // Ends with us, however we end, as the job object sees to on Windows. (We may have ended already.)
+            prctl(PR_SET_PDEATHSIG, SIGKILL);
+            if (getppid() != supervisor) _exit(127);
+            // When there is no memory left, the system ends the process this makes the likeliest: a kernel (the
+            // largest), not the server with everyone's sessions.
+            if (const int score = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC); score >= 0)
+            {
+                const ssize_t ignored = write(score, "500", 3); // (refused when it is higher already)
+                (void)ignored;
+                close(score);
+            }
+#endif
+            closeOnExec();
+            if (s_filesBefore.rlim_cur > 0) setrlimit(RLIMIT_NOFILE, &s_filesBefore);
+            // Nobody types into a kernel's standard input; the programs that users' code starts would read ours.
+            if (const int nothing = open("/dev/null", O_RDONLY); nothing > STDIN_FILENO)
+            {
+                dup2(nothing, STDIN_FILENO);
+                close(nothing);
+            }
             dup2(pipeFds[1], STDOUT_FILENO);
             dup2(pipeFds[1], STDERR_FILENO);
-            close(pipeFds[1]);
 
             // Real, reproduced CI failure this fixes: elara dlopen()s
             // libR.so by its full path directly (r_dynlib.cpp), which needs
@@ -717,6 +904,21 @@ namespace themisto
                 _exit(127);
             }
 
+#ifndef __APPLE__ // (which has no such limit, and refuses this one)
+            if (m_options.memoryLimitBytes > 0)
+            {
+                // Its heap and what it maps for itself (Linux 4.7 and newer).
+                rlimit limit{};
+                limit.rlim_cur = limit.rlim_max = static_cast<rlim_t>(m_options.memoryLimitBytes);
+                if (setrlimit(RLIMIT_DATA, &limit) != 0)
+                {
+                    int limitErrno = errno;
+                    ssize_t ignored = write(execStatusFds[1], &limitErrno, sizeof(limitErrno));
+                    (void)ignored;
+                    _exit(127);
+                }
+            }
+#endif
             for (const auto& [name, value] : m_options.extraEnv)
             {
                 setenv(name.c_str(), value.c_str(), 1);
@@ -728,7 +930,8 @@ namespace themisto
             // 0 < n < sizeof(int) bytes, still != 0), just possibly without
             // a decodable errno -- still strictly better than reporting
             // success.
-            (void)write(execStatusFds[1], &execErrno, sizeof(execErrno));
+            const ssize_t ignored = write(execStatusFds[1], &execErrno, sizeof(execErrno));
+            (void)ignored;
             _exit(127);
         }
 
@@ -752,6 +955,7 @@ namespace themisto
 
     pid_t KernelProcess::waitpidCached(int options) const
     {
+        std::lock_guard<std::mutex> lock(m_reapMutex);
         if (m_reaped)
         {
             return m_processId;
@@ -775,21 +979,27 @@ namespace themisto
         return waitpidCached(WNOHANG) == 0;
     }
 
+    bool KernelProcess::signalIfAlive(int signal)
+    {
+        std::lock_guard<std::mutex> lock(m_reapMutex);
+        return m_processId > 0 && !m_reaped && ::kill(m_processId, signal) == 0;
+    }
+
     bool KernelProcess::interrupt()
     {
-        return m_options.interruptBySignal && m_processId > 0 && isAlive() && ::kill(m_processId, SIGINT) == 0;
+        return m_options.interruptBySignal && isAlive() && signalIfAlive(SIGINT);
+    }
+
+    void KernelProcess::terminate()
+    {
+        signalIfAlive(SIGKILL);
     }
 
     void KernelProcess::kill()
     {
         if (m_processId > 0)
         {
-            // Not after it was reaped (isAlive() may have been first): the pid may be another process's by now.
-            if (!m_reaped)
-            {
-                ::kill(m_processId, SIGKILL);
-                waitpidCached(0);
-            }
+            if (signalIfAlive(SIGKILL)) waitpidCached(0);
             m_processId = -1;
         }
         endOutputPump();
@@ -801,7 +1011,7 @@ namespace themisto
         {
             return "process was never started or has already been cleaned up";
         }
-        pid_t result = waitpidCached(WNOHANG | WUNTRACED);
+        pid_t result = waitpidCached(WNOHANG); // (not WUNTRACED: a kernel that is only suspended has not ended)
         if (result == 0)
         {
             return "process is still running -- likely hung or blocked rather than crashed";
@@ -826,6 +1036,10 @@ namespace themisto
             else if (WTERMSIG(status) == SIGABRT)
             {
                 oss << " (SIGABRT)";
+            }
+            else if (WTERMSIG(status) == SIGKILL)
+            {
+                oss << " (SIGKILL -- often by the system, when memory ran out)";
             }
         }
         else

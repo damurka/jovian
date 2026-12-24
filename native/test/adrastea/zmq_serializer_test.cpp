@@ -147,6 +147,55 @@ TEST(ZmqSerializerTest, LargeContentIsKeptAsItsTextWhenAskedAndParsedWhenRead)
     ASSERT_NE(result.contentText(), nullptr) << "reading the content does not take the text away";
 }
 
+TEST(ZmqSerializerTest, OfAnEnormousStreamMessageTheBeginningAndTheEndAreKept)
+{
+    auto auth = makeAuthentication("hmac-sha256", "shared-secret");
+    constexpr std::size_t most = 256 * 1024;
+    const auto shortened = [&](const std::string& content) {
+        zmq::multipart_t wire = wireWithContent(*auth, content);
+        return ZmqSerializer::deserializeIopub(wire, *auth, true, most);
+    };
+
+    std::string lines = "first\n";
+    while (lines.size() < 3u << 20) lines += "a \"line\" with a \\, \xC3\xA9 and \xF0\x9F\x98\x80\n";
+    lines += "last";
+    PubMessage result = shortened(streamContent(lines));
+    const std::string text = result.content().at("text").get<std::string>();
+    EXPECT_LT(text.size(), most + 1024);
+    EXPECT_GT(text.size(), most / 2);
+    EXPECT_TRUE(text.starts_with("first\na \"line\""));
+    EXPECT_TRUE(text.ends_with("\nlast"));
+    const auto left = text.find("\n[... ");
+    ASSERT_NE(left, std::string::npos);
+    EXPECT_NE(text.find("MB of output left out", left), std::string::npos);
+    // only whole lines round it
+    EXPECT_TRUE(text.substr(0, left).ends_with("\x80\n"));
+    EXPECT_TRUE(text.substr(text.find("...]\n", left) + 5).starts_with("a \"line\""));
+    EXPECT_EQ(result.content().at("name"), "stdout");
+
+    // one endless line of escapes and wide characters, written in every way and from every offset: never cut inside one
+    for (const std::string unit : { "\\\\", "\\\"", "\\u00e9", "\\ud83d\\ude00", "\xE2\x82\xAC", "\xF0\x9F\x98\x80" })
+    {
+        for (std::size_t offset = 0; offset < unit.size(); ++offset)
+        {
+            std::string inside(offset, 'x');
+            while (inside.size() < 4 * most) inside += unit;
+            const PubMessage one = shortened("{\"text\": \"" + inside + "\", \"name\": \"stderr\"}");
+            ASSERT_NE(one.contentText(), nullptr);
+            EXPECT_LT(one.contentText()->size(), most + 1024) << unit;
+            const json read = json::parse(*one.contentText(), nullptr, false);
+            ASSERT_FALSE(read.is_discarded()) << unit << " " << offset;
+            EXPECT_EQ(read.at("name"), "stderr");
+        }
+    }
+
+    // what is not text to print, or not too much of it, is whole
+    const std::string fits = streamContent(std::string(most, 'x'));
+    EXPECT_EQ(*shortened(fits).contentText(), fits);
+    const std::string other = json{ { "data", { { "text/plain", std::string(2 * most, 'x') } } } }.dump();
+    EXPECT_EQ(*shortened(other).contentText(), other);
+}
+
 TEST(ZmqSerializerTest, ContentIsParsedAtOnceUnlessTheReaderAskedOtherwise)
 {
     auto auth = makeAuthentication("hmac-sha256", "shared-secret");

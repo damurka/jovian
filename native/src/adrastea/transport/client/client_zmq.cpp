@@ -57,6 +57,11 @@ namespace adrastea
         return p_clientImpl->receiveOnStdin(blocking);
     }
 
+    void ClientZmq::shortenStreams(std::size_t mostBytes)
+    {
+        p_clientImpl->shortenStreams(mostBytes);
+    }
+
     std::size_t ClientZmq::iopubQueueSize() const
     {
         return p_clientImpl->iopubQueueSize();
@@ -65,6 +70,11 @@ namespace adrastea
     void ClientZmq::waitForActivity(std::chrono::milliseconds timeout)
     {
         p_clientImpl->waitForActivity(timeout);
+    }
+
+    bool ClientZmq::waitForStdin(std::chrono::milliseconds timeout, const std::function<bool()>& giveUp)
+    {
+        return p_clientImpl->waitForStdin(timeout, giveUp);
     }
 
     bool ClientZmq::waitForIopubWelcome(std::chrono::milliseconds timeout)

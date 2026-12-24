@@ -102,8 +102,8 @@ namespace elara
         std::unique_ptr<Cell> m_cell;
         bool m_evaluating = false;  // a cell's expression is being evaluated by readConsole()
         bool m_loopStarted = false; // R's console loop has run its start-up line (see readConsole())
-        std::string m_topPrompt = "> "; // R's top-level prompt (getOption("prompt")), as of the cell's start
-        std::string m_continuePrompt = "+ "; // and its continuation prompt (getOption("continue"))
+        // Questions of the cell's code that got no answer, as it was run without stdin
+        int m_unanswered = 0;
         std::string m_debugOutput;       // stdout while debugging, a line at a time (see writeConsole())
         std::string m_pendingLine;       // the line for R's console once it has reset its input (evaluateNext())
         bool m_pendingTail = false;

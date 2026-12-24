@@ -1,7 +1,7 @@
 #include "ws_relay.hpp"
 
 #include "access.hpp"
-#include "outbox.hpp"
+#include "client_connection.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -33,17 +33,14 @@ namespace themisto
         // across those calls rather than being re-resolved each time.
         struct ConnectionState
         {
-            std::shared_ptr<Session> session;
-            std::string sessionId;
             // Counted in Activity::openConnections() (only accepted ones).
             bool counted = false;
-            // Everything sent to this client goes through here (outbox.hpp).
-            std::shared_ptr<Outbox> outbox;
+            std::unique_ptr<ClientConnection> client;
         };
     }
 
-    WsRelay::WsRelay(SessionRegistry& registry, std::string token, Activity& activity)
-        : m_registry(registry), m_token(std::move(token)), m_activity(activity) {}
+    WsRelay::WsRelay(SessionRegistry& registry, std::string token, Activity& activity, std::size_t maxQueuedBytes)
+        : m_registry(registry), m_token(std::move(token)), m_activity(activity), m_maxQueuedBytes(maxQueuedBytes) {}
 
     WsRelay::~WsRelay()
     {
@@ -59,8 +56,16 @@ namespace themisto
         // one explicitly instead, the same way ZMQ ports are already picked
         // elsewhere in this codebase (see findFreePort() usage in
         // elara.cpp/engine.cpp).
-        int port = std::stoi(adrastea::findFreePort());
-        m_server = std::make_unique<ix::WebSocketServer>(port, "127.0.0.1");
+        // Another process can take it before it is bound here: then another is tried.
+        int port = 0;
+        for (int attempt = 1;; ++attempt)
+        {
+            port = std::stoi(adrastea::findFreePort());
+            m_server = std::make_unique<ix::WebSocketServer>(port, "127.0.0.1");
+            const auto bound = m_server->listen();
+            if (bound.first) break;
+            if (attempt == 20) throw std::runtime_error("Failed to bind WebSocket server: " + bound.second);
+        }
         // No compression: the client is on this machine, so there is no network to spare, and deflating a large
         // message cost far more than sending it (a 4 MB page of numbers: 650 ms of the 740 ms the request took).
         m_server->disablePerMessageDeflate();
@@ -110,97 +115,32 @@ namespace themisto
 
                             state->counted = true;
                             m_activity.connectionOpened();
-                            state->outbox = Outbox::start(
-                                [weakWebSocket](const std::string& frame) {
-                                    // sendUtf8Text(), which does not check the text again: every frame pushed is
-                                    // JSON this process wrote (valid UTF-8, or dump() would have thrown) around
-                                    // content the serializer has checked. send() reads all of it once more, and
-                                    // closes the connection if it finds fault.
-                                    if (auto ws = weakWebSocket.lock()) ws->sendUtf8Text(frame);
-                                },
-                                [weakWebSocket]() -> std::size_t {
-                                    auto ws = weakWebSocket.lock();
-                                    return ws ? ws->bufferedAmount() : 0;
-                                });
-                            state->sessionId = extractSessionId(msg->openInfo.uri);
-                            state->session = m_registry.getSession(state->sessionId);
-
-                            if (!state->session)
-                            {
-                                if (auto ws = weakWebSocket.lock())
-                                {
-                                    ws->close(1008, "unknown session");
-                                }
-                                return;
-                            }
-
-                            {
-                                // Installed under the same lock the poll thread calls them under, and the close
-                                // handler clears them under: the poll thread may be mid-call on the previous
-                                // connection's callbacks right now.
-                                std::lock_guard<std::mutex> lock(state->session->callbackMutex);
-                                // Called on the session's poll thread with
-                                // callbackMutex held: only a push, never a send.
-                                std::weak_ptr<Outbox> outbox = state->outbox;
-                                state->session->onMessage = [outbox](std::string text) {
-                                    if (auto o = outbox.lock()) o->push(std::move(text));
-                                };
-                                state->session->onKernelExit = [outbox](const std::string& reason) {
-                                    if (auto o = outbox.lock()) o->push(json{ { "type", "kernelExit" }, { "reason", reason } }.dump());
-                                };
-                                state->session->callbackOwner = state->outbox.get();
-                            }
-
-                            state->outbox->push(json{ { "type", "ready" } }.dump());
+                            Outbox::Transport transport;
+                            transport.send = [weakWebSocket](const std::string& data, bool binary) {
+                                auto ws = weakWebSocket.lock();
+                                if (!ws) return;
+                                // sendUtf8Text(), which does not check the text again: every frame pushed is
+                                // JSON this process wrote (valid UTF-8, or dump() would have thrown) around
+                                // content the serializer has checked. send() reads all of it once more, and
+                                // closes the connection if it finds fault.
+                                if (binary) ws->sendBinary(data);
+                                else ws->sendUtf8Text(data);
+                            };
+                            transport.buffered = [weakWebSocket]() -> std::size_t {
+                                auto ws = weakWebSocket.lock();
+                                return ws ? ws->bufferedAmount() : 0;
+                            };
+                            transport.close = [weakWebSocket](int code, const std::string& reason) {
+                                if (auto ws = weakWebSocket.lock()) ws->close(static_cast<uint16_t>(code), reason);
+                            };
+                            state->client = std::make_unique<ClientConnection>(
+                                m_registry, extractSessionId(msg->openInfo.uri), ClientConnection::Protocol::Native,
+                                std::move(transport), m_maxQueuedBytes);
                         }
                         else if (msg->type == ix::WebSocketMessageType::Message)
                         {
                             m_activity.touch();
-                            if (!state->session)
-                            {
-                                return;
-                            }
-                            try
-                            {
-                                json frame = json::parse(msg->str);
-                                std::string type = frame.value("type", "");
-                                std::string id = frame.value("id", "");
-                                if (type == "execute")
-                                {
-                                    m_registry.sendExecute(
-                                        state->sessionId, id, frame.value("code", ""), frame.value("options", json::object()));
-                                }
-                                else if (type == "inputReply")
-                                {
-                                    m_registry.sendInputReply(state->sessionId, frame.value("value", ""));
-                                }
-                                else if (type == "request")
-                                {
-                                    // Any Jupyter request that has a plain
-                                    // request/reply (or comm) shape:
-                                    // complete/inspect/is_complete/
-                                    // kernel_info/history/comm_* on shell,
-                                    // interrupt on control. The reply comes
-                                    // back as an ordinary "message" frame
-                                    // whose parent_msg_id is `id`; a request
-                                    // that can't even be sent is reported
-                                    // straight away instead of leaving the
-                                    // caller waiting for a reply that will
-                                    // never exist.
-                                    std::string error;
-                                    if (!m_registry.sendRequest(state->sessionId, frame.value("channel", "shell"),
-                                                                frame.value("msgType", ""), id,
-                                                                frame.value("content", json::object()), error))
-                                    {
-                                        state->outbox->push(json{ { "type", "requestError" }, { "id", id }, { "error", error } }.dump());
-                                    }
-                                }
-                            }
-                            catch (const std::exception&)
-                            {
-                                // Malformed frame -- ignore rather than tearing
-                                // down the connection over one bad message.
-                            }
+                            if (state->client) state->client->receive(msg->str, msg->binary);
                         }
                         else if (msg->type == ix::WebSocketMessageType::Close)
                         {
@@ -209,31 +149,11 @@ namespace themisto
                                 state->counted = false;
                                 m_activity.connectionClosed();
                             }
-                            if (state->session)
-                            {
-                                std::lock_guard<std::mutex> lock(state->session->callbackMutex);
-                                // Only if still ours: a newer connection may
-                                // have taken the session over already.
-                                if (state->outbox && state->session->callbackOwner == state->outbox.get())
-                                {
-                                    state->session->onMessage = nullptr;
-                                    state->session->onKernelExit = nullptr;
-                                    state->session->callbackOwner = nullptr;
-                                }
-                            }
-                            if (state->outbox)
-                            {
-                                state->outbox->abandon();
-                            }
+                            state->client.reset();
                         }
                     });
             });
 
-        auto result = m_server->listen();
-        if (!result.first)
-        {
-            throw std::runtime_error("Failed to bind WebSocket server: " + result.second);
-        }
         m_server->start();
         return port;
     }

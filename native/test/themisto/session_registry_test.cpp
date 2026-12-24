@@ -31,6 +31,7 @@
 #include <gtest/gtest.h>
 
 #include "adrastea/json.hpp"
+#include "themisto/installs.hpp"
 #include "themisto/session_registry.hpp"
 
 #ifdef _WIN32
@@ -259,6 +260,35 @@ namespace
     // session_registry.cpp), not the happy path's normal latency.
     constexpr int kTimeoutMs = 90000;
 
+    // Attaches a client that gets the frames of Themisto's own protocol, or the news of the kernel's exit.
+    SessionHub::SubscriberId onMessage(SessionHub& hub, std::function<void(const std::string&)> callback)
+    {
+        Subscriber subscriber;
+        subscriber.onMessage = [callback](const RelayedMessage& message) { callback(*message.native().data); };
+        return hub.subscribe(std::move(subscriber));
+    }
+    void onMessage(const std::shared_ptr<Session>& session, std::function<void(const std::string&)> callback)
+    {
+        onMessage(*session->hub, std::move(callback));
+    }
+    void onKernelExit(Session& session, std::function<void(const std::string&)> callback)
+    {
+        Subscriber subscriber;
+        subscriber.onEvent = [callback](SessionEvent event, const std::string& detail) {
+            if (event == SessionEvent::KernelExited) callback(detail);
+        };
+        session.hub->subscribe(std::move(subscriber));
+    }
+    void onKernelExit(const std::shared_ptr<Session>& session, std::function<void(const std::string&)> callback)
+    {
+        onKernelExit(*session, std::move(callback));
+    }
+    // Every client's callbacks may refer to a test's locals: none may be called once it returns.
+    void detach(const std::shared_ptr<Session>& session)
+    {
+        for (SessionHub::SubscriberId id = 1; id < 20; ++id) session->hub->unsubscribe(id);
+    }
+
     // Captures everything a session relays (the same JSON envelopes ws_relay
     // forwards to a client) plus any kernelExit, so tests can wait on and
     // inspect specific replies by msg_type + parent_msg_id.
@@ -267,15 +297,14 @@ namespace
     public:
         explicit Collector(const std::shared_ptr<Session>& session)
         {
-            std::lock_guard<std::mutex> lock(session->callbackMutex);
-            session->onMessage = [this](const std::string& text) {
+            onMessage(session, [this](const std::string& text) {
                 std::lock_guard<std::mutex> lock2(m_mutex);
                 m_messages.push_back(json::parse(text));
-            };
-            session->onKernelExit = [this](const std::string& reason) {
+            });
+            onKernelExit(session, [this](const std::string& reason) {
                 std::lock_guard<std::mutex> lock2(m_mutex);
                 m_kernelExits.push_back(reason);
-            };
+            });
         }
 
         std::optional<json> find(const std::string& msgType, const std::string& parentMsgId)
@@ -466,13 +495,14 @@ TEST(SessionRegistryEmptyStateTest, CreateSessionFailsFastWhenTheKernelProcessDi
     //
     // No R installation needed here (unlike SessionRegistryTest's fixture):
     // this doesn't need R to be present, it needs it to be absent/
-    // misconfigured -- an empty rHome is enough to reproduce elara's own
+    // misconfigured -- an rHome that is not there is enough to reproduce elara's own
     // fast-exit path regardless of what's actually installed on the machine
     // running this test.
     auto* registry = new SessionRegistry({ { "r", ELARA_TEST_KERNEL_EXE } }, "127.0.0.1");
     registry->startRegistrationListener();
 
-    SessionOptions options; // rHome left empty deliberately
+    SessionOptions options;
+    options.rHome = "no-such-r"; // (left empty, the installed R would be found)
     std::string error;
 
     auto start = std::chrono::steady_clock::now();
@@ -509,11 +539,10 @@ TEST(SessionStructTest, EmitKernelExitInvokesTheRegisteredCallback)
     bool invoked = false;
     std::string receivedReason;
     {
-        std::lock_guard<std::mutex> lock(session.callbackMutex);
-        session.onKernelExit = [&](const std::string& reason) {
+        onKernelExit(session, [&](const std::string& reason) {
             invoked = true;
             receivedReason = reason;
-        };
+        });
     }
 
     session.emitKernelExit("process exited with code 0x1");
@@ -580,6 +609,44 @@ TEST_F(SessionRegistryTest, CreateSessionRegistersAndTracksARealKernel)
     m_registry->stopSession(id);
 }
 
+TEST_F(SessionRegistryTest, AWarmKernelIsNobodysAndInNoInstallsWay)
+{
+    const std::filesystem::path library = std::filesystem::temp_directory_path() / "jovian-warm-test-library";
+    std::filesystem::create_directories(library);
+    SessionOptions options;
+    options.rHome = m_rHome;
+    options.rLibs = library.string();
+    const std::string key = libraryOf(options);
+    m_registry->keepWarm(1);
+
+    // wants one on this library from now on; its own session goes
+    std::string error;
+    const std::string first = m_registry->createSession(options, error);
+    ASSERT_FALSE(first.empty()) << error;
+    ASSERT_TRUE(m_registry->stopSession(first));
+
+    const auto users = [&] { return rSessions(*m_registry).usingIt(key, { "stats" }); };
+    for (const int wait : { 1100, 1300, 1500, 3000 }) // as it starts, and when it is there
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(wait));
+        const auto held = m_registry->libraryUse().hold(key);
+        EXPECT_TRUE(users().empty()) << "after " << wait << " ms";
+        EXPECT_EQ(m_registry->libraryUse().starting(key), 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        EXPECT_EQ(m_registry->libraryUse().starting(key), 0) << "none starts while it is held";
+    }
+    // and once it is not, there is one again
+    std::this_thread::sleep_for(std::chrono::seconds(4));
+    const auto from = std::chrono::steady_clock::now();
+    const std::string second = m_registry->createSession(options, error);
+    ASSERT_FALSE(second.empty()) << error;
+    EXPECT_LT(std::chrono::steady_clock::now() - from, std::chrono::milliseconds(200));
+    EXPECT_EQ(m_registry->sessions().size(), 1u);
+    EXPECT_EQ(users().size(), 1u) << "a user's now, it counts";
+    // (the registry is never destroyed here, and would keep one for the rest of the tests, which count kernels)
+    m_registry->stopAll();
+}
+
 TEST_F(SessionRegistryTest, ExecuteRoundTripsThroughTheRealKernel)
 {
     SessionOptions options;
@@ -595,11 +662,10 @@ TEST_F(SessionRegistryTest, ExecuteRoundTripsThroughTheRealKernel)
     std::vector<json> received;
     std::mutex receivedMutex;
     {
-        std::lock_guard<std::mutex> lock(session->callbackMutex);
-        session->onMessage = [&](const std::string& text) {
+        onMessage(session, [&](const std::string& text) {
             std::lock_guard<std::mutex> lock2(receivedMutex);
             received.push_back(json::parse(text));
-        };
+        });
     }
 
     const std::string msgId = "test-exec-1";
@@ -660,11 +726,10 @@ TEST_F(SessionRegistryTest, SendHistoryReturnsAGenuineHistoryReplyForRealExecuti
     std::vector<json> received;
     std::mutex receivedMutex;
     {
-        std::lock_guard<std::mutex> lock(session->callbackMutex);
-        session->onMessage = [&](const std::string& text) {
+        onMessage(session, [&](const std::string& text) {
             std::lock_guard<std::mutex> lock2(receivedMutex);
             received.push_back(json::parse(text));
-        };
+        });
     }
 
     ASSERT_TRUE(m_registry->sendExecute(id, "hist-exec-1", "42", json::object()));
@@ -785,8 +850,7 @@ TEST_F(SessionRegistryTest, PollLoopDetectsAnExternallyKilledKernelProcessQuickl
 
     std::string exitReason;
     {
-        std::lock_guard<std::mutex> lock(session->callbackMutex);
-        session->onKernelExit = [&](const std::string& reason) { exitReason = reason; };
+        onKernelExit(session, [&](const std::string& reason) { exitReason = reason; });
     }
 
     // Not stopSession()/kill() through the registry -- that's the graceful
@@ -844,11 +908,10 @@ TEST_F(SessionRegistryTest, RestartSessionReplacesTheKernelButKeepsTheSameId)
     std::vector<json> received;
     std::mutex receivedMutex;
     {
-        std::lock_guard<std::mutex> lock(session->callbackMutex);
-        session->onMessage = [&](const std::string& text) {
+        onMessage(session, [&](const std::string& text) {
             std::lock_guard<std::mutex> lock2(receivedMutex);
             received.push_back(json::parse(text));
-        };
+        });
     }
 
     const std::string msgId = "test-restart-exec";
@@ -973,11 +1036,10 @@ TEST_F(SessionRegistryTest, ConcurrentExecuteDuringARestartDoesNotCrashOrLeak)
     std::vector<json> received;
     std::mutex receivedMutex;
     {
-        std::lock_guard<std::mutex> lock(session->callbackMutex);
-        session->onMessage = [&](const std::string& text) {
+        onMessage(session, [&](const std::string& text) {
             std::lock_guard<std::mutex> lock2(receivedMutex);
             received.push_back(json::parse(text));
-        };
+        });
     }
     const std::string msgId = "post-race-exec";
     ASSERT_TRUE(m_registry->sendExecute(id, msgId, "1 + 1", json::object()));
@@ -1416,11 +1478,10 @@ TEST_F(SessionRegistryTest, ALargeOutputIsRelayedWholeAsOneLineOfJson)
     std::mutex mutex;
     std::vector<std::string> frames;
     {
-        std::lock_guard<std::mutex> lock(session->callbackMutex);
-        session->onMessage = [&](const std::string& text) {
+        onMessage(session, [&](const std::string& text) {
             std::lock_guard<std::mutex> guard(mutex);
             frames.push_back(text);
-        };
+        });
     }
 
     ASSERT_TRUE(m_registry->sendExecute(id, "big-1",
@@ -1461,8 +1522,7 @@ TEST_F(SessionRegistryTest, ALargeOutputIsRelayedWholeAsOneLineOfJson)
     EXPECT_EQ(text, std::string(2000000, 'x') + "\n\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80 \"quoted\" back\\slash");
 
     {
-        std::lock_guard<std::mutex> lock(session->callbackMutex);
-        session->onMessage = nullptr;
+        detach(session);
     }
     m_registry->stopSession(id);
 }

@@ -4,14 +4,14 @@ import { Session } from '../../../dist/lib/session/session-manager.js';
 
 // Minimal stand-in for the browser/undici WebSocket API session-manager.ts
 // actually uses (addEventListener/removeEventListener/send/close) -- lets
-// Session be exercised without a real supervisor process, the same way
-// execution-queue.test.ts exercises ExecutionQueue with a mock addon object
-// instead of the real native addon.
+// Session be exercised without a real supervisor process.
 class FakeWebSocket {
     static instances: FakeWebSocket[] = [];
     url: string;
     sent: string[] = [];
     closed = false;
+    static readonly CLOSED = 3;
+    get readyState(): number { return this.closed ? 3 : 1; }
     private listeners = new Map<string, Set<(event: any) => void>>();
 
     constructor(url: string) {
@@ -158,7 +158,7 @@ test('Session', async (t) => {
                 type: 'message', channel: 'shell', topic: 'execute_reply',
                 msg_type: 'execute_reply', parent_msg_id: id, content: { status: 'ok', execution_count: 1 }
             });
-            ws.receive({ type: 'message', channel: 'iopub', topic: 'status', msg_type: 'status', parent_msg_id: id, content: { execution_state: 'idle' } });
+            ws.receive({ type: 'executed', id, status: 'ok', executionCount: 1 });
 
             const result = await resultPromise;
             assert.strictEqual(result.success, true);
@@ -179,7 +179,7 @@ test('Session', async (t) => {
 
             const frame = [...ws.sent].map((s) => JSON.parse(s)).reverse().find((f) => f.type === 'execute');
             assert.ok(frame, 'expected a sent frame of type "execute"');
-            assert.deepStrictEqual(frame.options, { allowStdin: true, silent: true, storeHistory: false });
+            assert.deepStrictEqual(frame.options, { allowStdin: true, silent: true, storeHistory: false, timeout: 30000 });
         });
     });
 
@@ -217,6 +217,7 @@ test('Session', async (t) => {
             });
 
             ws.receive({ type: 'message', channel: 'iopub', topic: 'status', msg_type: 'status', parent_msg_id: id, content: { execution_state: 'idle' } });
+            ws.receive({ type: 'executed', id, status: 'ok', executionCount: 1 });
             const result = await resultPromise;
             assert.strictEqual(result.success, true);
         });
@@ -244,6 +245,7 @@ test('Session', async (t) => {
                 msg_type: 'execute_reply', parent_msg_id: id, content: { status: 'ok', execution_count: 1 }
             });
             ws.receive({ type: 'message', channel: 'iopub', topic: 'status', msg_type: 'status', parent_msg_id: id, content: { execution_state: 'idle' } });
+            ws.receive({ type: 'executed', id, status: 'ok', executionCount: 1 });
             await resultPromise;
 
             assert.deepStrictEqual(stdout, ['hello\n']);
@@ -340,6 +342,7 @@ test('Session', async (t) => {
                 msg_type: 'execute_reply', parent_msg_id: id, content: { status: 'ok', execution_count: 1 }
             });
             ws.receive({ type: 'message', channel: 'iopub', topic: 'status', msg_type: 'status', parent_msg_id: id, content: { execution_state: 'idle' } });
+            ws.receive({ type: 'executed', id, status: 'ok', executionCount: 1 });
             await resultPromise;
 
             const history = session.getHistory();
@@ -530,6 +533,23 @@ test('Session', async (t) => {
         });
     });
 
+    await t.test('execute() rejects at once on a supervisor requestError', { timeout: 5000 }, async () => {
+        await withFakeWebSocket(async () => {
+            const { session, ws } = await readySession();
+            const events: unknown[] = [];
+            session.on('requestError', (e) => events.push(e));
+
+            const refused = session.execute('1', { timeout: 0 });
+            await flushMicrotasks();
+
+            ws.receive({ type: 'requestError', id: ws.lastSentId('execute'), error: 'session not found' });
+            await assert.rejects(refused, /session not found/);
+            assert.strictEqual(events.length, 0, 'the caller was told; it is not a fire-and-forget request');
+
+            await session.stop();
+        });
+    });
+
     await t.test('in-flight requests reject when the kernel exits or the session stops', async () => {
         await withFakeWebSocket(async () => {
             const { session, ws } = await readySession();
@@ -673,8 +693,7 @@ test('Session', async (t) => {
             assert.strictEqual(frame.options.stopOnError, true);
 
             const userExpressions = { double: { status: 'ok', data: { 'text/plain': '[1] 42' }, metadata: {} } };
-            reply(ws, 'execute_reply', frame.id, { status: 'ok', execution_count: 1, user_expressions: userExpressions });
-            reply(ws, 'status', frame.id, { execution_state: 'idle' });
+            ws.receive({ type: 'executed', id: frame.id, status: 'ok', executionCount: 1, userExpressions });
 
             const result = await resultPromise;
             assert.strictEqual(result.success, true);
@@ -682,70 +701,105 @@ test('Session', async (t) => {
         });
     });
 
-    await t.test('a failure with stopOnError aborts the executions queued behind it, unrun', async () => {
-        await withFakeWebSocket(async () => {
-            const { session, ws } = await readySession();
-
-            const first = session.execute('stop("no")', { stopOnError: true });
-            const second = session.execute('1 + 1');
-            const third = session.execute('2 + 2');
-            await flushMicrotasks();
-
-            const firstId = ws.lastSentId('execute');
-            ws.receive({
-                type: 'message', channel: 'iopub', topic: 'error', msg_type: 'error', parent_msg_id: firstId,
-                content: { ename: 'simpleError', evalue: 'no', traceback: [] }
-            });
-            session.on('error', () => { });
-
-            const [r1, r2, r3] = await Promise.all([first.catch((e) => e), second, third]);
-            assert.strictEqual((r1 as any).success, false);
-            for (const aborted of [r2, r3]) {
-                assert.strictEqual(aborted.success, false);
-                assert.strictEqual(aborted.aborted, true);
-                assert.strictEqual(aborted.status, 'aborted');
-                assert.deepStrictEqual(aborted.output, []);
-            }
-            assert.strictEqual(ws.sentFrames('execute').length, 1, 'the aborted executions must never be sent to the kernel');
-        });
-    });
-
-    await t.test('without stopOnError a failure does not abort what is queued behind it', async () => {
+    // The queue, timeouts and interrupts are the supervisor's: native/test/themisto/cell_queue_test.cpp.
+    await t.test('every execution is sent at once, and settles as its own executed frame says', async () => {
         await withFakeWebSocket(async () => {
             const { session, ws } = await readySession();
             session.on('error', () => { });
-
-            const first = session.execute('stop("no")');
-            const second = session.execute('1 + 1');
+            const runs = ['a', 'b', 'c', 'd'].map((code) => session.execute(code, { timeout: 20 }));
+            const outcomes = Promise.allSettled(runs);
             await flushMicrotasks();
+            const [a, b, c, d] = ws.sentFrames('execute').map((frame) => frame.id);
 
-            ws.receive({
-                type: 'message', channel: 'iopub', topic: 'error', msg_type: 'error', parent_msg_id: ws.lastSentId('execute'),
-                content: { ename: 'simpleError', evalue: 'no', traceback: [] }
-            });
-            await first;
-            await flushMicrotasks();
+            reply(ws, 'error', a, { ename: 'simpleError', evalue: 'no', traceback: [] }, 'iopub');
+            ws.receive({ type: 'executed', id: 'of-another-client', status: 'ok' });
+            ws.receive({ type: 'executed', id: a, status: 'error', executionCount: 3, error: 'no' });
+            ws.receive({ type: 'executed', id: b, status: 'aborted', error: 'Execution aborted' });
+            ws.receive({ type: 'executed', id: c, status: 'timeout', error: 'Execution timed out after 20ms' });
+            ws.receive({ type: 'executed', id: d, status: 'failed', error: 'session not found' });
 
-            const secondId = ws.lastSentId('execute');
-            reply(ws, 'execute_reply', secondId, { status: 'ok', execution_count: 2 });
-            reply(ws, 'status', secondId, { execution_state: 'idle' });
-            assert.strictEqual((await second).success, true);
-            assert.strictEqual(ws.sentFrames('execute').length, 2);
+            const [ra, rb, rc, rd] = await outcomes as any[];
+            assert.deepStrictEqual([ra.value.success, ra.value.status, ra.value.executionCount, ra.value.error.message], [false, 'error', 3, 'no']);
+            assert.deepStrictEqual(ra.value.output.map((m: any) => m.msgType), ['error']);
+            assert.deepStrictEqual([rb.value.success, rb.value.aborted, rb.value.status, rb.value.output], [false, true, 'aborted', []]);
+            assert.match(rc.reason.message, /timed out after 20ms/);
+            assert.match(rd.reason.message, /session not found/);
         });
     });
 
-    await t.test('a kernel-aborted execute_reply resolves as aborted', async () => {
+    await t.test('the output is complete when execute() resolves, however slow the way of a message', async () => {
         await withFakeWebSocket(async () => {
             const { session, ws } = await readySession();
-
-            const promise = session.execute('1 + 1');
+            (session as any).middleware.use({ name: 'slow', process: async (m: string) => { await new Promise((r) => setTimeout(r, 20)); return m; } });
+            const promise = session.execute('1');
             await flushMicrotasks();
-            reply(ws, 'execute_reply', ws.lastSentId('execute'), { status: 'aborted' });
+            const id = ws.lastSentId('execute');
+            reply(ws, 'stream', id, { name: 'stdout', text: 'x' }, 'iopub');
+            ws.receive({ type: 'executed', id, status: 'ok' });
+            assert.strictEqual((await promise).output.length, 1);
+        });
+    });
 
-            const result = await promise;
-            assert.strictEqual(result.success, false);
-            assert.strictEqual(result.aborted, true);
-            assert.match(result.error!.message, /aborted/);
+    await t.test('what the supervisor is asked goes out in order with the executions, and its answer settles it', async () => {
+        await withFakeWebSocket(async () => {
+            const { session, ws } = await readySession();
+            session.execute('x <- 1').catch(() => { });
+            const variables = session.listVariables({ timeout: 5 });
+            const refused = session.readTable('nope');
+            const waiting = session.listVariables();
+            await flushMicrotasks();
+            assert.deepStrictEqual(ws.sent.map((s) => JSON.parse(s).type), ['execute', 'ask', 'ask', 'ask']);
+            const [first, second] = ws.sentFrames('ask');
+            assert.deepStrictEqual(first, { type: 'ask', id: first.id, what: 'variables', args: {}, timeout: 5 });
+            assert.deepStrictEqual(second.args, { name: 'nope' });
+            ws.receive({ type: 'answer', id: first.id, result: [] });
+            ws.receive({ type: 'answer', id: second.id, error: 'no such table', name: 'Error' });
+            assert.deepStrictEqual(await variables, []);
+            await assert.rejects(refused, /no such table/);
+            const rejected = assert.rejects(waiting, /Queue cleared/);
+            await session.stop();
+            await rejected;
+        });
+    });
+
+    await t.test('createShiny() gives the app once it listens, and its end as `done`', async () => {
+        await withFakeWebSocket(async () => {
+            const { session, ws } = await readySession();
+            const starting = session.r!.createShiny({ appDir: 'app' });
+            await flushMicrotasks();
+            const { id, what, args } = ws.lastSentFrame('ask');
+            assert.deepStrictEqual([what, args], ['shiny', { appDir: 'app' }]);
+            ws.receive({ type: 'answer', id, result: { host: '127.0.0.1', port: 5, url: 'http://127.0.0.1:5' } });
+            const app = await starting;
+            assert.strictEqual(app.url, 'http://127.0.0.1:5');
+            ws.receive({ type: 'executed', id, status: 'error', error: 'interrupted' });
+            assert.strictEqual((await app.done).success, false);
+
+            const failing = session.r!.createShiny({ appDir: 'app' });
+            await flushMicrotasks();
+            ws.receive({ type: 'answer', id: ws.lastSentId('ask'), error: 'Shiny app exited', name: 'Error' });
+            await assert.rejects(failing, /Shiny app exited/);
+        });
+    });
+
+    await t.test('loadHistory() starts from the history the supervisor has: nothing twice, nothing lost', async () => {
+        await withFakeWebSocket(async () => {
+            const { session, ws } = await readySession();
+            const stream = (text: string) => ({ type: 'message', channel: 'iopub', topic: '', msg_type: 'stream', parent_msg_id: 'e1', content: { name: 'stdout', text } });
+            const loading = session.loadHistory();
+            await flushMicrotasks();
+            ws.receive(stream('in it already'));
+            ws.receive({
+                type: 'answer', id: ws.lastSentId('ask'), result: [
+                    { id: 'e1', code: 'x', executionCount: 4, time: 7, messages: [stream('in it already')] }, { id: 'e2', code: 'y', time: 8, messages: [] }
+                ]
+            });
+            ws.receive(stream('after'));
+            await loading;
+            await flushMicrotasks();
+            const [first, second] = session.getHistory();
+            assert.deepStrictEqual([first.code, first.executionCount, first.time, second.code], ['x', 4, 7, 'y']);
+            assert.deepStrictEqual(first.messages.map((m) => m.content.text), ['in it already', 'after']);
         });
     });
 
@@ -760,8 +814,7 @@ test('Session', async (t) => {
             reply(ws, 'display_data', id, { data: { 'text/plain': 'a' }, metadata: {}, transient: { display_id: 'd1' } }, 'iopub');
             reply(ws, 'update_display_data', id, { data: { 'text/plain': 'b' }, metadata: {}, transient: { display_id: 'd1' } }, 'iopub');
             reply(ws, 'clear_output', id, { wait: true }, 'iopub');
-            reply(ws, 'execute_reply', id, { status: 'ok', execution_count: 1 });
-            reply(ws, 'status', id, { execution_state: 'idle' });
+            ws.receive({ type: 'executed', id, status: 'ok', executionCount: 1 });
 
             const result = await promise;
             assert.deepStrictEqual(result.output.map((m) => m.msgType), ['display_data', 'update_display_data', 'clear_output']);
@@ -895,35 +948,6 @@ test('Session', async (t) => {
             assert.deepStrictEqual(restartCalls, [{ rHome: '/opt/R-4.6', workingDirectory: '/projects/a', rLibs: '/libs' }]);
             assert.strictEqual(session.options.rHome, '/opt/R-4.6');
             assert.strictEqual(session.options.workingDirectory, '/projects/a');
-        });
-    });
-
-    await t.test('a timed-out execute() interrupts the kernel by default', async () => {
-        await withFakeWebSocket(async () => {
-            const { session, ws } = await readySession();
-
-            const running = session.execute('Sys.sleep(60)', { timeout: 20 });
-            await assert.rejects(running, /Execution timed out after 20ms \(the kernel was interrupted\)/);
-            await flushMicrotasks();
-
-            const frame = ws.lastSentFrame('request');
-            assert.strictEqual(frame.msgType, 'interrupt_request');
-            assert.strictEqual(frame.channel, 'control');
-            reply(ws, 'interrupt_reply', frame.id, { status: 'ok' }, 'control');
-        });
-    });
-
-    await t.test('interruptOnTimeout: false leaves the kernel alone after a timeout', async () => {
-        await withFakeWebSocket(async () => {
-            const { session, ws } = await readySession();
-
-            await assert.rejects(
-                session.execute('Sys.sleep(60)', { timeout: 20, interruptOnTimeout: false }),
-                (error: Error) => /Execution timed out after 20ms$/.test(error.message)
-            );
-            await flushMicrotasks();
-
-            assert.strictEqual(ws.sentFrames('request').length, 0);
         });
     });
 

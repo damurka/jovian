@@ -1,5 +1,5 @@
 # Installs or updates an R package, and whatever of its dependency tree it needs, into the first library on
-# .libPaths(): what Jovian's ensureRPackage() runs in a packages session of its own (lib/session/r-packages.ts) -- never
+# .libPaths(): what Jovian's ensureRPackage() runs in a packages session of its own (Themisto's r_packages.cpp) -- never
 # in a user's session, which may have the very packages being replaced loaded. hera itself loads no package from that
 # library (its own imports are R's base ones), so the session holds none of them open.
 #

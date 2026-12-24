@@ -8,6 +8,17 @@
 .jv.vars.MAX_PREVIEW <- 200L
 .jv.vars.MAX_CELL <- 1000L
 
+# Text that nchar() and substr() take: bytes that are not text (a Latin-1 file read as UTF-8, say) as <e9>
+.jv.vars.text <- function(x) {
+  x <- enc2utf8(as.character(x))
+  wrong <- !validUTF8(x)
+  if (any(wrong)) {
+    Encoding(x[wrong]) <- "unknown"
+    x[wrong] <- iconv(x[wrong], "UTF-8", "UTF-8", sub = "byte")
+  }
+  x
+}
+
 .jv.rpc.var_list <- function() {
   env <- globalenv()
   names <- sort(ls(env))
@@ -102,11 +113,11 @@
   if (is.list(v)) {
     out <- vapply(v, function(e) if (is.null(e)) "NULL" else .jv.vars.preview(e), "")
   } else {
-    if (is.factor(v)) v <- as.character(v)
+    if (is.factor(v) || is.character(v)) v <- .jv.vars.text(v)
     out <- tryCatch(format(v, trim = TRUE, justify = "none"), error = function(e) rep("?", length(v)))
     out[is.na(v)] <- "NA"
   }
-  out <- as.character(out)
+  out <- .jv.vars.text(out)
   long <- nchar(out, type = "chars", allowNA = TRUE) > .jv.vars.MAX_CELL
   long[is.na(long)] <- FALSE
   out[long] <- substr(out[long], 1L, .jv.vars.MAX_CELL)
@@ -135,6 +146,7 @@
       format(x)
     } else if (is.atomic(x) && length(x)) {
       v <- utils::head(as.vector(if (is.factor(x)) as.character(x) else x), 20L)
+      if (is.character(v)) v <- .jv.vars.text(v)
       text <- format(v, trim = TRUE)
       text[is.na(v)] <- "NA"
       if (is.character(v)) text <- ifelse(is.na(v), "NA", paste0("\"", v, "\""))
@@ -145,7 +157,7 @@
       paste(utils::capture.output(utils::str(x, max.level = 0L, give.attr = FALSE)), collapse = " ")
     }
   }, error = function(e) "")
-  out <- paste(out, collapse = " ")
+  out <- .jv.vars.text(paste(out, collapse = " "))
   if (nchar(out, allowNA = TRUE) > .jv.vars.MAX_PREVIEW) out <- paste0(substr(out, 1L, .jv.vars.MAX_PREVIEW), "...")
   out
 }

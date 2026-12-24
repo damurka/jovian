@@ -21,6 +21,11 @@ namespace adrastea
                 "ready to answer an input_request for a blocking read like this to work.");
         }
 
+        if (isForkedChild())
+        {
+            throw std::runtime_error("a forked child process can't ask for input");
+        }
+
         auto& interpreter = getInterpreter();
 
         // Register the input handler

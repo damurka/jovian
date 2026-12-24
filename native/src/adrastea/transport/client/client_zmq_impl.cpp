@@ -34,7 +34,7 @@ namespace adrastea
         , p_auth(makeAuthentication(config.m_signatureScheme, config.m_key))
         , m_shellClient(context, config.m_transport, config.m_ip, config.m_shellPort, m_identity)
         , m_controlClient(context, config.m_transport, config.m_ip, config.m_controlPort, m_identity)
-        , m_stdinClient(context, config.m_transport, config.m_ip, config.m_stdinPort, m_identity)
+        , m_stdinClient(context, config.m_transport, config.m_ip, config.m_stdinPort, m_identity, true)
         , m_iopubClient(context, config, this)
         , m_heartbeatClient(context, config, max_retry, heartbeat_timeout)
         , p_messenger(context)
@@ -45,6 +45,11 @@ namespace adrastea
     // Has to be in the cpp because incomplete
     // types are used in unique_ptr in the header
     ClientZmqImpl::~ClientZmqImpl() = default;
+
+    bool ClientZmqImpl::waitForStdin(std::chrono::milliseconds timeout, const std::function<bool()>& giveUp)
+    {
+        return m_stdinClient.waitUntilConnected(timeout, giveUp);
+    }
 
     void ClientZmqImpl::sendOnShell(Message msg)
     {
@@ -271,7 +276,17 @@ namespace adrastea
     void ClientZmqImpl::start()
     {
         startIopubThread();
-        startHeartbeatThread();
+        try
+        {
+            startHeartbeatThread();
+        }
+        catch (const std::exception&)
+        {
+            // no thread to be had: the other one ends too, or destroying this would wait for it for ever
+            m_iopubClient.waitUntilListening();
+            p_messenger.stopIopub();
+            throw;
+        }
         m_iopubClient.waitUntilListening();
         m_heartbeatClient.waitUntilListening();
     }
@@ -299,7 +314,7 @@ namespace adrastea
 
     PubMessage ClientZmqImpl::deserializeIopub(zmq::multipart_t& wire_msg) const
     {
-        return ZmqSerializer::deserializeIopub(wire_msg, *p_auth, true);
+        return ZmqSerializer::deserializeIopub(wire_msg, *p_auth, true, m_mostStreamBytes);
     }
 
 }

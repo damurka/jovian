@@ -4,8 +4,8 @@ export type KernelType = 'r' | 'python' | 'stata';
 
 // The requests each session answers while a cell is running -- Python from
 // another thread of its kernel (Interpreter::answersWhileBusy() in native/),
-// R from a helper R process with the same packages attached (the library's
-// r-helper.ts; something only the busy session has still waits); any other
+// R from a helper R process with the same packages attached (the supervisor's
+// busy_helpers.cpp; something only the busy session has still waits); any other
 // waits for the cell to finish.
 const ANSWERED_WHILE_BUSY: Record<KernelType, readonly string[]> = {
     r: ['complete_request', 'inspect_request'],

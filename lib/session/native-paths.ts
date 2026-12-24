@@ -120,3 +120,12 @@ export function ensureExecutable(dir: string, platform: string = process.platfor
         }
     }
 }
+
+/** The supervisor, ready to run (see locateNativeDirectory()). */
+export function supervisorExecutable(): string {
+    const { dir } = locateNativeDirectory();
+    // Electron keeps native files outside the asar archive.
+    const nativeDir = dir.replace(/\bnode_modules\.asar\b/, 'node_modules.asar.unpacked');
+    ensureExecutable(nativeDir);
+    return join(nativeDir, process.platform === 'win32' ? 'themisto.exe' : 'themisto');
+}

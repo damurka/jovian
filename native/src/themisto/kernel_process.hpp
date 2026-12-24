@@ -51,6 +51,9 @@ namespace themisto
         // What the kernel registers as (--registration-id); the registration listener accepts only that
         std::string registrationId;
         std::string key;
+        // Of memory, for the process and those it starts (on Linux, for each of them); 0: no limit. Asking for more
+        // fails, as on a computer without it: R says "cannot allocate vector of size ...". Not on macOS.
+        std::uint64_t memoryLimitBytes = 0;
     };
 
     // Spawns/owns one `elara` child process. Deliberately minimal --
@@ -71,6 +74,8 @@ namespace themisto
         void start();
         bool isAlive() const;
         void kill();
+        // Ends the process at once, from any thread that keeps kill() from being called meanwhile.
+        void terminate();
         // Interrupts a kernel started with interruptBySignal (see above);
         // false when it wasn't, or the process is gone.
         bool interrupt();
@@ -91,6 +96,10 @@ namespace themisto
         // unambiguous "not available" sentinel.
         std::int64_t pid() const;
 
+        // The last lines the kernel wrote to its stdout and stderr (at most a few thousand characters), for telling
+        // why it ended.
+        std::string lastOutput();
+
         // Current resident/working-set memory, in bytes -- nullopt if it
         // couldn't be determined (process not running, or platform support
         // isn't implemented; see kernel_process.cpp's per-platform
@@ -104,6 +113,7 @@ namespace themisto
         void endOutputPump();
 
 #ifndef _WIN32
+        void spawn();
         // Wraps waitpid(m_processId, ...), caching the result the first
         // time it successfully reaps the child. POSIX only allows a
         // zombie's exit status to be retrieved once -- isAlive(),
@@ -113,7 +123,10 @@ namespace themisto
         // positive reap, whether just now or previously cached), 0 (still
         // running -- only possible with WNOHANG and no cached reap yet),
         // or -1 (error).
+        // From any thread; the answer is there as soon as m_reaped is set.
         pid_t waitpidCached(int options) const;
+        // Only while the process has not been waited for: its id may be another's afterwards.
+        bool signalIfAlive(int signal);
 #endif
 
         KernelProcessOptions m_options;
@@ -124,6 +137,8 @@ namespace themisto
         std::mutex m_pumpMutex;
         std::condition_variable m_pumpEnded;
         bool m_pumpExited = false;
+        static constexpr std::size_t kLastOutput = 1500;
+        std::string m_lastOutput; // (under m_pumpMutex)
 
 #ifdef _WIN32
         void* m_processHandle = nullptr;
@@ -133,10 +148,20 @@ namespace themisto
 #else
         int m_processId = -1;
         int m_stdoutFd = -1;
+        mutable std::mutex m_reapMutex; // for the two below
         mutable bool m_reaped = false;
         mutable int m_exitStatus = 0;
 #endif
     };
+
+#ifndef _WIN32
+    // Many systems let a program have 1024 files open unless it asks for more, and each session takes about twenty.
+    // (The programs we start get what we were given.)
+    void raiseFileLimit();
+#endif
+
+    // Throws when hardly any more files can be opened: ZeroMQ ends the program when it can't open one.
+    void needRoom();
 }
 
 #endif

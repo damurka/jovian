@@ -1,13 +1,16 @@
 import { spawn, type ChildProcess } from 'child_process';
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'fs';
 import { createInterface } from 'readline';
-import { dirname, join } from 'path';
-import type { EngineOptions, SessionStatusInfo } from '../types/index.js';
+import { dirname, resolve as resolvePath } from 'path';
+import type { EngineOptions, SessionManagerOptions, SessionStatusInfo } from '../types/index.js';
 import { Logger } from '../utils/logger.js';
-import { ensureExecutable, locateNativeDirectory } from './native-paths.js';
+import { supervisorExecutable } from './native-paths.js';
+import { install, supervisorRequest, type InstallListener } from './supervisor-http.js';
 
 /** Kernel output lines worth attaching to an error. */
 const NOTABLE_OUTPUT = /error|fatal|warning|failed|cannot|not found|no such/i;
+/** The version of the supervisor's API this library uses (kApiVersion in native/src/themisto/http_api.hpp). */
+const API_VERSION = 2;
 /** How far back describeKernelExit() looks for what a crashed kernel printed. */
 const KERNEL_EXIT_OUTPUT_WINDOW_MS = 15_000;
 
@@ -15,7 +18,7 @@ export interface SessionConnectionInfo {
     sessionId: string;
     httpBase: string;
     wsBase: string;
-    /** The supervisor's access token -- sent with every request (see supervisorHeaders()). */
+    /** The supervisor's access token -- sent with every request. */
     token: string;
 }
 
@@ -26,11 +29,12 @@ interface CreateSessionResponse {
     sessionId?: string;
     status?: string;
     error?: string;
+    options?: Partial<EngineOptions>;
 }
 
 // Pulled out as its own pure function (rather than inlined in createSession/
 // restartSession) so the exact shape sent to the supervisor's POST /sessions
-// and .../restart bodies is unit-testable without mocking fetch() or
+// and .../restart bodies is unit-testable without a supervisor or
 // spawning a real supervisor process. Undefined fields are dropped by
 // JSON.stringify() (e.g. rHome for a 'python' session), so passing every
 // field unconditionally is harmless -- session_registry.cpp's
@@ -48,11 +52,39 @@ export function buildSessionOptionsBody(options: Partial<EngineOptions>): Record
         stataHome: options.stataHome,
         stataEdition: options.stataEdition,
         arkPath: options.arkPath,
+        kernelName: options.kernelName,
         kernelArgv: options.kernelArgv,
         kernelEnv: options.kernelEnv,
         kernelInterruptMode: options.kernelInterruptMode,
-        workingDirectory: options.workingDirectory
+        workingDirectory: options.workingDirectory,
+        queueSize: options.queueSize,
+        limits: options.limits
     };
+}
+
+/** What a session was given, of the options the supervisor lists: it names them all, those not given as empty. */
+export function givenOptions(listed: Partial<EngineOptions> | undefined): Partial<EngineOptions> {
+    return Object.fromEntries(Object.entries(listed ?? {}).filter(([, value]) =>
+        value !== undefined && value !== null && value !== '' && !(typeof value === 'object' && Object.keys(value).length === 0)));
+}
+
+/** `given`, with what the supervisor used (the runtime it found) where it says nothing, and the limits that hold. */
+export function withUsed(given: EngineOptions, used: Partial<EngineOptions> | undefined): EngineOptions {
+    const added = Object.entries(used ?? {}).filter(([name]) => name === 'limits' || !given[name as keyof EngineOptions]);
+    return { ...given, ...Object.fromEntries(added) };
+}
+
+/** The supervisor's command line for what a SessionManager is asked for. */
+export function supervisorArgs({ limits, warmKernels, history, apps }: SessionManagerOptions): string[] {
+    const args: [string, string | number | undefined][] = [
+        ['--max-memory-mb', limits?.memoryMb],
+        ['--max-running-seconds', limits?.runningSeconds],
+        ['--warm-kernels', warmKernels],
+        ['--history-dir', history && resolvePath(history.folder)],
+        ['--history-days', history?.days],
+        ['--apps', apps && resolvePath(apps)]
+    ];
+    return args.flatMap(([name, value]) => value === undefined ? [] : [name, String(value)]);
 }
 
 /** Where a running supervisor listens, and the token its API requires. */
@@ -62,11 +94,6 @@ export interface SupervisorEndpoint {
     token: string;
     /** The supervisor's process id. */
     pid: number;
-}
-
-/** The HTTP headers every request to the supervisor carries. */
-export function supervisorHeaders(token: string, extra: Record<string, string> = {}): Record<string, string> {
-    return token ? { authorization: `Bearer ${token}`, ...extra } : extra;
 }
 
 /** A session's WebSocket URL, with the token (Node's WebSocket cannot send headers). */
@@ -127,16 +154,25 @@ export class SupervisorClient {
     private readonly logger: Logger;
     private readonly forwardKernelOutput: boolean;
     private readonly persistent: PersistentSupervisorOptions | undefined;
+    private readonly busyHelper: boolean;
+    // Of its command line
+    private readonly args: string[];
     // The supervisor's stderr is where every kernel's start-up output ends up
     // ([elara] ..., [carpo] ...). It is kept, not printed, unless asked for,
     // and attached to the error when a kernel fails to start or exits
     // unexpectedly.
     private readonly recentOutput: { text: string; at: number }[] = [];
 
-    constructor(logger: Logger, options: { forwardKernelOutput?: boolean; persistent?: PersistentSupervisorOptions | undefined } = {}) {
+    constructor(logger: Logger, options: { forwardKernelOutput?: boolean; persistent?: PersistentSupervisorOptions | undefined; busyHelper?: boolean; args?: string[] } = {}) {
         this.logger = logger;
         this.forwardKernelOutput = options.forwardKernelOutput ?? false;
         this.persistent = options.persistent;
+        this.busyHelper = options.busyHelper ?? true;
+        this.args = options.args ?? [];
+    }
+
+    private sessionBody(options: Partial<EngineOptions>): Record<string, unknown> {
+        return { ...buildSessionOptionsBody(options), ...(this.busyHelper ? {} : { busyHelper: false }) };
     }
 
     /** Whether the supervisor is meant to outlive this process. */
@@ -187,7 +223,7 @@ export class SupervisorClient {
 
         const stateFile = this.persistent.stateFile;
         const known = readSupervisorState(stateFile);
-        if (known && await this.answers(known)) {
+        if (known && await this.isUsable(known)) {
             this.logger.info(`Reconnected to the supervisor (pid ${known.pid})`);
             return known;
         }
@@ -215,6 +251,11 @@ export class SupervisorClient {
             if (started && started.token !== known?.token && await this.answers(started)) {
                 return started;
             }
+            if (known && await this.answers(known)) {
+                // an older one, with nothing running in it (else it is usable): this library's takes its place
+                this.logger.info(`Replacing the supervisor of an older version (pid ${known.pid})`);
+                await supervisorRequest(known, 'POST', '/shutdown').catch(() => undefined);
+            }
             const endpoint = await this.spawnSupervisor();
             writeSupervisorState(stateFile, endpoint);
             return endpoint;
@@ -240,32 +281,29 @@ export class SupervisorClient {
         }
     }
 
+    // Whether a recorded supervisor is there and to be used: one of this version, or an older one that has sessions,
+    // which are not to be lost (what only a newer one can do then fails, saying so).
+    private async isUsable(endpoint: SupervisorEndpoint): Promise<boolean> {
+        if (!await this.answers(endpoint)) return false;
+        const about = await supervisorRequest(endpoint, 'GET', '/').catch(() => undefined);
+        if ((about?.body?.api ?? 1) >= API_VERSION) return true;
+        const listed = await supervisorRequest(endpoint, 'GET', '/sessions').catch(() => undefined);
+        if (listed?.body?.sessions?.length === 0) return false;
+        this.logger.warn(`The running supervisor (pid ${endpoint.pid}) is of an older version of Jovian; it is replaced once it has no sessions left`);
+        return true;
+    }
+
     // Whether a recorded supervisor is still there and takes its token.
-    private async answers(endpoint: SupervisorEndpoint): Promise<boolean> {
-        // A timer cleared as soon as it answers (not AbortSignal.timeout(),
-        // whose timer outlives the request: a process exiting with it pending
-        // trips an assertion in Node on Windows).
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 3000);
-        try {
-            const res = await fetch(`${endpoint.httpBase}/sessions`, {
-                headers: supervisorHeaders(endpoint.token),
-                signal: controller.signal
-            });
-            return res.ok;
-        } catch {
-            return false;
-        } finally {
-            clearTimeout(timer);
-        }
+    private answers(endpoint: SupervisorEndpoint): Promise<boolean> {
+        return supervisorRequest(endpoint, 'GET', '/sessions', undefined, 3000).then(({ status }) => status === 200, () => false);
     }
 
     private spawnSupervisor(): Promise<SupervisorEndpoint> {
         return new Promise((resolve, reject) => {
-            const exePath = resolveSupervisorExecutable();
+            const exePath = supervisorExecutable();
             this.logger.debug(`Spawning supervisor process from: ${exePath}`);
 
-            const args = this.persistent ? ['--idle-shutdown-minutes', String(this.persistent.idleShutdownMinutes)] : [];
+            const args = [...(this.persistent ? ['--idle-shutdown-minutes', String(this.persistent.idleShutdownMinutes)] : []), ...this.args];
             // Persistent: its output (the kernels' start-up lines) goes to a
             // log file beside the state file instead of a pipe, which would
             // outlive this process (and, on Windows, trips libuv when a
@@ -332,31 +370,40 @@ export class SupervisorClient {
         });
     }
 
-    async createSession(options: EngineOptions): Promise<SessionConnectionInfo> {
+    /** Creates a session; `used`: what it runs with, the runtime the supervisor found included. */
+    async createSession(options: EngineOptions): Promise<{ info: SessionConnectionInfo; used: Partial<EngineOptions> }> {
         const endpoint = await this.endpoint();
 
-        const res = await fetch(`${endpoint.httpBase}/sessions`, {
-            method: 'POST',
-            headers: supervisorHeaders(endpoint.token, { 'content-type': 'application/json' }),
-            body: JSON.stringify(buildSessionOptionsBody(options))
-        });
-
-        const body = await res.json() as CreateSessionResponse;
-        if (!res.ok || !body.sessionId) {
-            throw new Error(this.withKernelOutput(body.error ?? `Supervisor failed to create session (HTTP ${res.status})`));
+        // (it may take long: a session waits for an install into its library to finish)
+        const answer = await supervisorRequest(endpoint, 'POST', '/sessions', this.sessionBody(options));
+        const body = answer.body as CreateSessionResponse | undefined;
+        if (answer.status !== 200 || !body?.sessionId) {
+            throw new Error(this.withKernelOutput(body?.error ?? `Supervisor failed to create session (HTTP ${answer.status})`));
         }
 
-        return { sessionId: body.sessionId, httpBase: endpoint.httpBase, wsBase: endpoint.wsBase, token: endpoint.token };
+        return {
+            info: { sessionId: body.sessionId, httpBase: endpoint.httpBase, wsBase: endpoint.wsBase, token: endpoint.token },
+            used: givenOptions(body.options)
+        };
+    }
+
+    /** Has the supervisor install packages (`r`, `python`) or make a `python-environment`: see supervisor-http.ts. */
+    async install<Result, Progress = never>(what: string, request: object, listener: InstallListener<Progress>): Promise<Result> {
+        try {
+            return await install<Result, Progress>(await this.endpoint(), what, request, listener);
+        } catch (error) {
+            // the packages session's R did not start: with what it said, as for any session
+            if ((error as Error).name === 'KernelStart') throw new Error(this.withKernelOutput((error as Error).message));
+            throw error;
+        }
     }
 
     /** Every session the supervisor has (all of them: it does not know which client created which). */
     async listSessions(): Promise<SupervisorSessionInfo[]> {
         const endpoint = await this.endpoint();
-        const res = await fetch(`${endpoint.httpBase}/sessions`, { headers: supervisorHeaders(endpoint.token) });
-        if (!res.ok) {
-            throw new Error(`Could not list the supervisor's sessions (HTTP ${res.status})`);
-        }
-        return ((await res.json()) as { sessions: SupervisorSessionInfo[] }).sessions;
+        const { status, body } = await supervisorRequest(endpoint, 'GET', '/sessions');
+        if (status !== 200) throw new Error(`Could not list the supervisor's sessions (HTTP ${status})`);
+        return (body as { sessions: SupervisorSessionInfo[] }).sessions;
     }
 
     /** Connection details for a session that already exists in the supervisor. */
@@ -367,8 +414,7 @@ export class SupervisorClient {
 
     async stopSession(info: SessionConnectionInfo): Promise<void> {
         try {
-            const res = await fetch(`${info.httpBase}/sessions/${info.sessionId}`, { method: 'DELETE', headers: supervisorHeaders(info.token) });
-            await res.arrayBuffer(); // read to the end, so no request is left in flight
+            await supervisorRequest(info, 'DELETE', `/sessions/${info.sessionId}`);
         } catch (error) {
             this.logger.warn(`Failed to gracefully stop session ${info.sessionId} via supervisor`, error);
         }
@@ -388,33 +434,39 @@ export class SupervisorClient {
      * for an existing notebook connection on the fly, without needing to
      * close this session and create a new one just to pick a different R.
      */
-    async restartSession(info: SessionConnectionInfo, options?: Partial<EngineOptions>): Promise<void> {
-        const res = await fetch(`${info.httpBase}/sessions/${info.sessionId}/restart`, {
-            method: 'POST',
-            headers: supervisorHeaders(info.token, options ? { 'content-type': 'application/json' } : {}),
-            ...(options ? { body: JSON.stringify(buildSessionOptionsBody(options)) } : {})
-        });
-        const body = await res.json() as CreateSessionResponse;
-        if (!res.ok || !body.sessionId) {
-            throw new Error(body.error ?? `Supervisor failed to restart session ${info.sessionId} (HTTP ${res.status})`);
+    async restartSession(info: SessionConnectionInfo, options?: Partial<EngineOptions>): Promise<Partial<EngineOptions>> {
+        const answer = await supervisorRequest(info, 'POST', `/sessions/${info.sessionId}/restart`, options && this.sessionBody(options));
+        const body = answer.body as CreateSessionResponse | undefined;
+        if (answer.status !== 200 || !body?.sessionId) {
+            throw new Error(body?.error ?? `Supervisor failed to restart session ${info.sessionId} (HTTP ${answer.status})`);
         }
+        return givenOptions(body.options);
     }
 
     /**
      * Stops the supervisor for good: in persistent mode it is asked to shut
      * down (stopping every session it still has) and forgotten; otherwise
-     * this is kill(true).
+     * it is asked too -- it has R processes of its own to end -- and killed
+     * if it takes long.
      */
     async shutdown(): Promise<void> {
         if (!this.persistent) {
-            this.kill(true);
+            const child = this.child;
+            if (child && child.exitCode === null && child.signalCode === null) {
+                const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+                let timer: ReturnType<typeof setTimeout> | undefined;
+                const tooLong = new Promise<void>((resolve) => { timer = setTimeout(resolve, 5000); });
+                const asked = this.readyPromise?.then((endpoint) => supervisorRequest(endpoint, 'POST', '/shutdown')).catch(() => undefined);
+                await Promise.race([Promise.all([asked, exited]), tooLong]);
+                clearTimeout(timer);
+                this.kill(true);
+            }
             return;
         }
         const endpoint = readSupervisorState(this.persistent.stateFile) ?? (this.readyPromise ? await this.readyPromise.catch(() => undefined) : undefined);
         if (endpoint) {
             try {
-                const res = await fetch(`${endpoint.httpBase}/shutdown`, { method: 'POST', headers: supervisorHeaders(endpoint.token) });
-                await res.arrayBuffer();
+                await supervisorRequest(endpoint, 'POST', '/shutdown');
             } catch (error) {
                 this.logger.warn('Could not ask the supervisor to shut down', error);
             }
@@ -435,22 +487,11 @@ export class SupervisorClient {
      */
     kill(expected = false): void {
         if (this.persistent) return;
-        if (this.child && !this.child.killed) {
+        if (this.child && !this.child.killed && this.child.exitCode === null) {
             const message = `Force-killing supervisor process (pid ${this.child.pid})`;
             if (expected) this.logger.debug(message);
             else this.logger.warn(message);
             this.child.kill();
         }
     }
-}
-
-// Finds the supervisor binary: JOVIAN_NATIVE_DIR, else the installed
-// @scope/jovian-<os>-<cpu> package, else a source checkout's
-// dist/native/Release (see native-paths.ts).
-function resolveSupervisorExecutable(): string {
-    const { dir } = locateNativeDirectory();
-    // Electron keeps native files outside the asar archive.
-    const nativeDir = dir.replace(/\bnode_modules\.asar\b/, 'node_modules.asar.unpacked');
-    ensureExecutable(nativeDir);
-    return join(nativeDir, process.platform === 'win32' ? 'themisto.exe' : 'themisto');
 }

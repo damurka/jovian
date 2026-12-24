@@ -1,3 +1,15 @@
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
+#include <algorithm>
+#include <cstdint>
 #include <string>
 #include <stdexcept>
 #include <random>
@@ -105,12 +117,35 @@ namespace adrastea
 
     std::string findFreePort(std::size_t max_tries, int start, int stop)
     {
-        static const std::string transport = "tcp";
-        static const std::string ip = "127.0.0.1";
-        zmq::context_t ctx;
-        zmq::socket_t socket(ctx, zmq::socket_type::req);
-        std::string port = findFreePortImpl(socket, transport, ip, max_tries, start, stop);
-        socket.unbind(getEndPoint(transport, ip, port));
-        return port;
+        // Bound, but not listening: a ZeroMQ socket here for a moment would be met by a client that already waits for
+        // its kernel on that port, and a ZeroMQ client that met one of the wrong kind never tries that port again.
+#ifdef _WIN32
+        static const int started = [] {
+            WSADATA data;
+            return WSAStartup(MAKEWORD(2, 2), &data);
+        }();
+        (void)started;
+        using Handle = SOCKET;
+        const auto close = [](Handle handle) { closesocket(handle); };
+#else
+        using Handle = int;
+        const auto close = [](Handle handle) { ::close(handle); };
+#endif
+        std::random_device random;
+        std::uniform_int_distribution<int> distribution(start, std::min(stop, 65535));
+        for (std::size_t tries = 0; tries < max_tries; ++tries)
+        {
+            const int port = distribution(random);
+            const Handle handle = ::socket(AF_INET, SOCK_STREAM, 0);
+            if (handle == static_cast<Handle>(-1)) continue;
+            sockaddr_in address{};
+            address.sin_family = AF_INET;
+            address.sin_port = htons(static_cast<std::uint16_t>(port));
+            address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            const bool free = ::bind(handle, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0;
+            close(handle);
+            if (free) return std::to_string(port);
+        }
+        throw std::runtime_error("no free port found on 127.0.0.1");
     }
 }

@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert';
-import { existsSync, mkdtempSync, realpathSync, rmSync } from 'fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
+import { createServer } from 'http';
+import type { AddressInfo } from 'net';
 import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
@@ -1272,6 +1274,28 @@ comm$send(list(second = 2))
         }
     });
 
+    await t.test('an execute the supervisor cannot send rejects at once, instead of waiting for a reply', async () => {
+        const manager = new SessionManager({ busyHelper: false });
+        const session = await manager.createSession({ rHome: discoverRHome() });
+        const withDeadline = (promise: Promise<unknown>) => Promise.race([
+            promise,
+            new Promise((_, reject) => setTimeout(() => reject(new Error('no answer within 5 s')), 5000).unref())
+        ]);
+        try {
+            // An option of the wrong type: refused, and the session goes on.
+            await assert.rejects(withDeadline(session.execute('1', { timeout: 0, storeHistory: 'yes' as any })), /invalid execute frame/);
+            assert.strictEqual((await session.execute('1 + 1')).success, true);
+
+            // Stopped by another client: this one is told, and what it asks for next is refused at once.
+            const { httpBase, token, sessionId } = (session as any).info;
+            const res = await fetch(`${httpBase}/sessions/${sessionId}`, { method: 'DELETE', headers: { authorization: `Bearer ${token}` } });
+            assert.strictEqual(res.status, 200);
+            await assert.rejects(withDeadline(session.execute('1', { timeout: 0 })), /session not found|kernel has ended/);
+        } finally {
+            await manager.stopAll();
+        }
+    });
+
     await t.test('persistent: a session outlives its SessionManager and another one reattaches to it', async () => {
         const dir = mkdtempSync(join(tmpdir(), 'jovian-persist-'));
         const stateFile = join(dir, 'supervisor.json');
@@ -1288,11 +1312,42 @@ comm$send(list(second = 2))
             assert.ok(listed.some((s) => s.sessionId === sessionId), JSON.stringify(listed.map((s) => s.sessionId)));
             const again = await second.attachSession(sessionId);
             assert.ok(again.options.rHome, 'options come back from the supervisor');
+            assert.deepStrictEqual(again.getHistory().map((entry) => entry.code), ['kept <- 42'], 'and what ran before');
             const result = await again.execute('kept');
             assert.ok(result.output.some((m) => m.content?.data?.['text/plain']?.includes('42')), 'state survived');
         } finally {
             await second.stopAll();
             assert.ok(!existsSync(stateFile), 'stopAll() forgets the supervisor');
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    await t.test('persistent: a supervisor of an older version is replaced, unless it has sessions', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'jovian-old-'));
+        const stateFile = join(dir, 'supervisor.json');
+        const asked: string[] = [];
+        let sessions: object[] = [{ sessionId: 'kept', status: 'running' }];
+        // what a supervisor answered before GET / said which version of its API it has
+        const old = createServer((request, response) => {
+            asked.push(`${request.method} ${request.url}`);
+            response.setHeader('content-type', 'application/json');
+            response.end(JSON.stringify(request.url === '/sessions' ? { sessions } : {}));
+        });
+        await new Promise<void>((resolve) => old.listen(0, '127.0.0.1', resolve));
+        const httpBase = `http://127.0.0.1:${(old.address() as AddressInfo).port}`;
+        writeFileSync(stateFile, JSON.stringify({ httpBase, wsBase: httpBase, token: 'x', pid: 1 }));
+        const manager = () => new SessionManager({ logLevel: 'silent', persistent: { stateFile, idleShutdownMinutes: 5 } });
+        const second = manager();
+        try {
+            assert.deepStrictEqual((await manager().listSessions()).map((s) => s.sessionId), ['kept']);
+            assert.ok(!asked.includes('POST /shutdown'));
+            sessions = [];
+            assert.deepStrictEqual(await second.listSessions(), []);
+            assert.ok(asked.includes('POST /shutdown'), asked.join(', '));
+            assert.notStrictEqual(JSON.parse(readFileSync(stateFile, 'utf8')).httpBase, httpBase, 'a new one is recorded');
+        } finally {
+            await second.stopAll();
+            old.close();
             rmSync(dir, { recursive: true, force: true });
         }
     });

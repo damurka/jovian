@@ -11,6 +11,7 @@
 #include <chrono>
 #include <optional>
 #include <thread>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -382,4 +383,44 @@ TEST(ClientZmqTest, WaitForMessagePrefersAnAlreadyQueuedIopubMessage)
 
     EXPECT_TRUE(notified.load());
     EXPECT_EQ(notifiedContent.at("name").get<std::string>(), "stdout");
+}
+
+TEST(ClientZmqTest, AClientWhoseConnectionsAreGoneForGoodCanStillBeStopped)
+{
+    // What is on the kernel's ports when the client connects says that it is a socket of a kind that doesn't fit: ZeroMQ
+    // then drops the connection and makes no other, and sending waits for one. That used to be for ever.
+    std::string hello("\xff\0\0\0\0\0\0\0\0\x7f\x03\0NULL", 16); // ZMTP's greeting, and the READY of a REQ
+    hello += std::string(48, '\0') + std::string("\x04\x19\x05READY\x0bSocket-Type\0\0\0\x03REQ", 27);
+
+    zmq::context_t otherCtx;
+    std::vector<zmq::socket_t> others;
+    KernelConfiguration config;
+    config.m_transport = "tcp";
+    config.m_ip = "127.0.0.1";
+    config.m_key = kKey;
+    config.m_signatureScheme = "hmac-sha256";
+    for (std::string* port : { &config.m_shellPort, &config.m_controlPort, &config.m_stdinPort, &config.m_iopubPort, &config.m_hbPort })
+    {
+        others.emplace_back(otherCtx, zmq::socket_type::stream);
+        others.back().set(zmq::sockopt::linger, 0);
+        others.back().set(zmq::sockopt::rcvtimeo, 3000);
+        others.back().bind("tcp://127.0.0.1:0");
+        *port = getSocketPort(others.back());
+    }
+
+    const auto began = std::chrono::steady_clock::now();
+    {
+        StartedClient sc(config);
+        for (zmq::socket_t& other : others)
+        {
+            zmq::message_t peer, nothing;
+            ASSERT_TRUE(other.recv(peer) && other.recv(nothing));
+            other.send(peer, zmq::send_flags::sndmore);
+            other.send(zmq::buffer(hello), zmq::send_flags::none);
+        }
+        // (it is dropped while the socket is used, and takes messages for getSocketLinger() after that)
+        waitFor([&] { return sc.client->receiveOnControl(false).has_value(); }, 2000);
+        sc.client->sendOnControl(Message({}, makeHeader("shutdown_request", "client", "session-1"), json::object(), json::object(), json::object(), buffer_sequence()));
+    }
+    EXPECT_LT(std::chrono::steady_clock::now() - began, std::chrono::seconds(20));
 }

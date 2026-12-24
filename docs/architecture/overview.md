@@ -22,14 +22,15 @@ There is no Node-API addon and no in-process engine. `lib/` talks to Themisto ov
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │  Your Node.js / Electron process                            │
-│  lib/  SessionManager ─ Session ─ ExecutionQueue ─ Comm     │
+│  lib/  SessionManager ─ Session ─ Comm                      │
 └───────────────┬──────────────────────────┬──────────────────┘
       HTTP (create / stop / restart)   WebSocket, one per Session
                 │                          │        (127.0.0.1 only)
 ┌───────────────┴──────────────────────────┴──────────────────┐
 │  themisto  (one per SessionManager, spawned on first session)│
 │  HttpApi · WsRelay · SessionRegistry                        │
-│  per session: KernelProcess, ClientZmq, poll thread         │
+│  per session: KernelProcess, ClientZmq, poll thread,        │
+│               CellQueue, ExecutionHistory, SessionHub       │
 └───────┬─────────────────────────────────────────┬───────────┘
         │ ZMQ: shell, control, stdin,             │ ZMQ (same, other session)
         │      iopub, heartbeat (127.0.0.1)       │
@@ -118,8 +119,8 @@ Neither interpreter is linked at build time.
 
 ```
 Session.execute(code)
-  └ ExecutionQueue (single-flight, timeout)         { type:"execute", id, code, options }
-      └ WebSocket ─────────────────────────────────────────────────────────►  WsRelay
+  └ WebSocket ── { type:"execute", id, code, options } ────────────────────►  WsRelay
+                                                                    CellQueue (one at a time, timeout)
                                                                     SessionRegistry::sendExecute
                                                                      └ shell: execute_request ─► kernel
 kernel main thread: KernelCore::executeRequest
@@ -128,8 +129,9 @@ kernel main thread: KernelCore::executeRequest
       stream (coalesced ≤ every ~50 ms / 16 KB) / display_data / execute_result / error   (iopub)
    [endExecution]  execute_reply (shell)  ·  status idle (iopub)
 poll thread ── relays every message as {type:"message", channel, msg_type, parent_msg_id, content}
-Session ── MessageRouter emits events; ExecutionQueue collects output for this id;
-           execute_reply resolves the promise (ExecutionResult)
+CellQueue ── has seen the reply and the idle: {type:"executed", id, status, …}, and sends the next cell
+Session ── MessageRouter emits events and collects the output for this id;
+           `executed` resolves the promise (ExecutionResult)
 ```
 
 ### Request / reply (`complete`, `inspect`, `is_complete`, `kernel_info`, `history`, `comm_info`)
@@ -203,10 +205,10 @@ native/
 │   ├── elara/      r/ (routine.cpp, r_dynlib, interpreter_r.cpp) · bridge/ · elara.cpp
 │   ├── carpo/      py/ (py_dynlib) · interpreter_py.cpp · bridge/ · carpo.cpp
 │   ├── callisto/   stata/ (stata_dynlib, stata_text) · interpreter_stata.cpp · bridge/ · callisto.cpp
-│   └── themisto/   main.cpp · session_registry · kernel_process · http_api · ws_relay
+│   └── themisto/   main.cpp · session_registry · session_hub · cell_queue · session_asks · jobs · history_store · warm_kernels · app_host · app_proxy · kernel_process · http_api · ws_relay
 └── test/           adrastea/ · elara/ · carpo/ · callisto/ · themisto/   (GoogleTest, one CTest entry per feature)
 lib/                session/ (SessionManager, Session, Comm, SupervisorClient) · messaging/ · handlers/
-                    · execution/ (ExecutionQueue) · middleware/ · utils/ · types/
+                    · middleware/ · utils/ · types/
 packages/hera/      the R kernel's own R code (built into elara)
 test/               unit/lib (TypeScript, no processes) · integration (real themisto + kernels)
 tools/              playground/ (Next.js) · jupyter-kernelspec/

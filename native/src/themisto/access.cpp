@@ -37,7 +37,8 @@ namespace themisto { namespace access {
 
     std::optional<std::string> bearerToken(const std::string& authorization)
     {
-        const std::string scheme = "bearer ";
+        const char first = authorization.empty() ? '\0' : authorization.front();
+        const std::string scheme = first == 't' || first == 'T' ? "token " : "bearer ";
         if (authorization.size() <= scheme.size())
         {
             return std::nullopt;

@@ -76,6 +76,7 @@ namespace adrastea
         // Returns once the iopub and heartbeat threads are listening (a stop sent before that could hang).
         void start();
         bool waitForIopubWelcome(std::chrono::milliseconds timeout);
+        bool waitForStdin(std::chrono::milliseconds timeout, const std::function<bool()>& giveUp);
 
         // Returns once a message may be waiting on iopub, shell, control or
         // stdin, or after `timeout` -- for a thread that drains them all
@@ -84,6 +85,7 @@ namespace adrastea
 
         Message deserialize(zmq::multipart_t& wire_msg) const;
         PubMessage deserializeIopub(zmq::multipart_t& wire_msg) const;
+        void shortenStreams(std::size_t mostBytes) { m_mostStreamBytes = mostBytes; }
 
     private:
 
@@ -113,6 +115,7 @@ namespace adrastea
         ClientMessenger p_messenger;
 
         json::error_handler_t m_errorHandler;
+        std::size_t m_mostStreamBytes = 0;
 
         listener m_shellListener;
         listener m_controlListener;

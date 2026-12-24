@@ -18,6 +18,8 @@ import type {
     LoggerFunction,
     LogThreshold,
     DapResponse,
+    JobInfo,
+    SavedHistory,
     SessionManagerOptions,
     UiRequest,
     SessionStatusInfo,
@@ -28,7 +30,6 @@ import type {
 import type { ExecutionState, JupyterMessage } from '../types/messages.js';
 import { Logger, defaultLogLevel } from '../utils/logger.js';
 import { MessageRouter } from '../messaging/message-router.js';
-import { ExecutionQueue } from '../execution/execution-queue.js';
 import { MiddlewareChain } from '../middleware/middleware-chain.js';
 import { LoggingMiddleware } from '../middleware/plugins/logging-plugin.js';
 import { MetricsMiddleware } from '../middleware/plugins/metrics-plugin.js';
@@ -36,38 +37,18 @@ import { StreamHandler } from '../handlers/stream-handler.js';
 import { ResultHandler } from '../handlers/result-handler.js';
 import { ErrorHandler } from '../handlers/error-handler.js';
 import { DisplayHandler } from '../handlers/display-handler.js';
-import { SupervisorClient, sessionSocketUrl, supervisorHeaders, type SessionConnectionInfo, type SupervisorSessionInfo } from './supervisor-client.js';
-import { homedir, tmpdir } from 'os';
-import { delimiter, join as joinPath, resolve as resolvePath } from 'path';
-import { withAbsolutePaths, withDiscoveredRuntime } from './runtimes.js';
-import { analyzeR, type RCodeFacts } from './r-static.js';
-import { RHelper, R_STATE_EXPRESSION, R_STATE_KEY, mergeCompletions, parseRState, type RSessionState } from './r-helper.js';
-import { ensureRPackageIn, type EnsureRPackageOptions, type EnsureRPackageRequest, type RPackageResult, type RPackagesHost } from './r-packages.js';
-import { ensurePythonEnvironmentIn, ensurePythonPackagesIn, type PythonPackageOptions, type PythonPackageRequest, type PythonPackageResult, type PythonPackagesHost } from './python-packages.js';
+import { SupervisorClient, sessionSocketUrl, supervisorArgs, givenOptions, withUsed, type SessionConnectionInfo, type SupervisorSessionInfo } from './supervisor-client.js';
+import { supervisorAnswer, supervisorRequest } from './supervisor-http.js';
+import { HistoryCopy, type RecordedExecution } from './history.js';
+import { homedir } from 'os';
+import { join as joinPath, resolve as resolvePath } from 'path';
+import { withAbsolutePaths } from './runtimes.js';
+import type { EnsureRPackageOptions, EnsureRPackageRequest, RPackageProgress, RPackageResult } from './r-packages.js';
+import { pythonInstallRequest, type PythonPackageOptions, type PythonPackageRequest, type PythonPackageResult } from './python-packages.js';
 import { Comm } from './comm.js';
+import { Job, listJobs } from './job.js';
 import { RSession } from './r-session.js';
 import { StataSession } from './stata-session.js';
-
-/** How long ensureRPackage()'s packages session waits for the next install before it stops. */
-const PACKAGES_SESSION_IDLE_MS = 5 * 60 * 1000;
-
-/** A library path in one form, to compare (Windows paths are case-insensitive, with either slash). */
-function libraryKey(library: string): string {
-    const resolved = resolvePath(library).replace(/[\\/]+$/, '');
-    return process.platform === 'win32' ? resolved.replace(/\//g, '\\').toLowerCase() : resolved;
-}
-
-/** The library an R session installs into and loads from first (its rLibs' first entry), in libraryKey() form. */
-function firstLibrary(options: EngineOptions): string | undefined {
-    if (options.kernelType && options.kernelType !== 'r') return undefined;
-    const first = options.rLibs?.split(delimiter).find((library) => library.length > 0);
-    return first ? libraryKey(first) : undefined;
-}
-
-/** The virtual environment a Python session loads packages from (its venvPath), in libraryKey() form. */
-function sessionVenv(options: EngineOptions): string | undefined {
-    return options.kernelType === 'python' && options.venvPath ? libraryKey(options.venvPath) : undefined;
-}
 
 // Reuses lib/types/engine.ts's ShinyAppHandle instead of declaring a
 // second, structurally-identical interface here -- lib/index.ts used to
@@ -90,35 +71,42 @@ interface PendingRequest {
     timer: ReturnType<typeof setTimeout>;
 }
 
+// An execute() whose end the supervisor has yet to tell (an 'executed' frame), and the output that came of it.
+interface Run {
+    output: JupyterMessage[];
+    resolve: (result: ExecutionResult) => void;
+    reject: (error: Error) => void;
+}
+
+// How an execution ended, as the supervisor says it (docs/protocol.md).
+interface ExecutedFrame {
+    status: 'ok' | 'error' | 'aborted' | 'timeout' | 'failed';
+    executionCount?: number;
+    userExpressions?: ExecutionResult['userExpressions'];
+    error?: string;
+}
+
+// The messages that make up ExecutionResult.output
+const OUTPUT_TYPES = new Set(['stream', 'execute_result', 'display_data', 'update_display_data', 'clear_output', 'error']);
+
+/** SessionManager.ensureRPackage(), as a session gets it. */
+type EnsureR = (request: EnsureRPackageRequest, options: EnsureRPackageOptions) => Promise<RPackageResult>;
+
+const DEFAULT_EXECUTION_TIMEOUT_MS = 30000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 10000;
 
-// An R cell still running after this long gets its helper R process (see
-// r-helper.ts) started and its packages attached, so the helper is ready by
-// the time someone asks about a function.
-const R_HELPER_WARM_MS = 1000;
+// The same for complete() and inspect() while an R session is busy: a helper R process answers (the supervisor's, see
+// native/src/themisto/busy_helpers.hpp), which may have to start first.
+const BUSY_R_REQUEST_TIMEOUT_MS = 40000;
 
-/** Metadata key of a complete/inspect reply: 'helper' when a helper R process answered it while the session was busy (see r-helper.ts). */
+/** Metadata key of a complete/inspect reply: 'helper' when a helper R process answered it while the session was busy. */
 export const ANSWERED_BY = 'jovian/answered-by';
 /** Metadata key of a complete/inspect reply: true when it was not answered because a cell is running and `waitForCell` was false. */
 export const KERNEL_BUSY = 'jovian/busy';
 
-// The requests each kernel answers itself while a cell runs (the native
-// kernels' Interpreter::answersWhileBusy()); others wait for the cell.
-const ANSWERED_WHILE_BUSY: Record<string, readonly string[]> = {
-    r: [],
-    python: ['complete_request', 'inspect_request', 'is_complete_request'],
-    stata: ['is_complete_request'],
-    ark: []
-};
-
 // How long stop() waits for the kernel's shutdown_reply after the
 // supervisor reports the stop done (it is normally already here by then).
 const SHUTDOWN_REPLY_WAIT_MS = 250;
-
-function streamLength(message: JupyterMessage): number {
-    const text = (message.content as { text?: unknown } | undefined)?.text;
-    return typeof text === 'string' ? text.length : 0;
-}
 
 function replyTypeOf(requestType: string): string {
     return requestType.replace(/_request$/, '_reply');
@@ -133,33 +121,15 @@ function replyTypeOf(requestType: string): string {
  * inside Electron/VS Code's Shared Process without any native-addon-loading
  * concerns.
  *
- * The MessageRouter/handlers/ExecutionQueue/MiddlewareChain pipeline below
- * doesn't care where its raw JSON envelope strings come from -- here, that's
- * the WebSocket's 'message' frames.
+ * It is a thin client: the queue, timeouts, interrupts and history are the
+ * supervisor's (native/src/themisto/cell_queue.hpp), the same for every
+ * language. What is here turns its frames into events and promises.
  */
-// Local, in-memory only -- same reasoning as the playground's own
-// MAX_HISTORY_CELLS (tools/playground/server.js): bounds a long-lived
-// Session's memory use against a session that just keeps running forever,
-// without needing every caller to remember to cap it themselves.
-const MAX_EXECUTION_HISTORY_ENTRIES = 200;
-
-// Per entry: an execution that prints millions of lines must not make
-// getHistory() (and anything that serializes it, e.g. a browser reloading its
-// transcript) hold and ship hundreds of megabytes. The newest stream text is
-// kept.
-const MAX_HISTORY_STREAM_CHARS = 500_000;
-
-/** R code calling one of the kernel's RPCs (.jv.rpc.call() in tools:jovian) with its arguments as JSON: a JSON string is a valid R string. */
-function rpcCode(method: string, args: Record<string, unknown>): string {
-    return `base::as.environment("tools:jovian")$.jv.rpc.call(${JSON.stringify(method)}, ${JSON.stringify(JSON.stringify(args))})`;
-}
-
-/** SessionManager.ensureRPackage(), as a session gets it. */
-type EnsureR = (request: EnsureRPackageRequest, options: EnsureRPackageOptions) => Promise<RPackageResult>;
-
 export class Session extends EventEmitter {
     private debugSeq = 0;
     private ws: WebSocket | undefined;
+    /** While restart() runs: it reconnects, and says so, itself. */
+    private restarting = false;
     // Public (not just for this class's own use): callers that need to
     // talk to the supervisor's HTTP API directly for something this class
     // doesn't itself expose (e.g. the playground's PID/memory-usage
@@ -177,7 +147,8 @@ export class Session extends EventEmitter {
     private readonly logger: Logger;
     private readonly router: MessageRouter;
     private readonly middleware: MiddlewareChain;
-    private readonly queue: ExecutionQueue;
+    private readonly runs = new Map<string, Run>();
+    private readonly asks = new Map<string, { resolve: (result: any) => void; reject: (error: Error) => void }>();
     /**
      * The options this session is currently running with: what it was
      * created with, updated by any `restart(options)` that changed them.
@@ -201,42 +172,28 @@ export class Session extends EventEmitter {
     private readonly pendingRequests = new Map<string, PendingRequest>();
     private kernelExecutionState: ExecutionState | undefined;
 
-    // R sessions only: the helper that answers completion/inspection while a
-    // cell runs (from SessionManager, one per R installation), what this
-    // session had attached and defined when it last finished a cell, and the
-    // packages the cells now running attach themselves.
-    private readonly rHelperFor: ((options: EngineOptions) => RHelper | undefined) | undefined;
     // The session manager's R package installer (SessionManager.ensureRPackage()), for installPackages()
     private readonly ensureR: EnsureR | undefined;
-    private rState: RSessionState = { packages: [], globals: [] };
-    // What the R cells now running attach and define, read from their code
-    // (r-static.ts): they report it themselves only when they finish.
-    private readonly runningFacts = new Map<symbol, RCodeFacts>();
 
-    // Every execute() call's code + the iopub messages it produced, bucketed
-    // by the execute_request's own msg id (execute_input's parentMsgId) --
-    // see getHistory()'s doc comment for what this is actually for.
-    private readonly executionHistory: ExecutionHistoryEntry[] = [];
-    private readonly executionHistoryByMsgId = new Map<string, ExecutionHistoryEntry>();
-    private readonly historyStreamChars = new WeakMap<ExecutionHistoryEntry, number>();
+    private history = new HistoryCopy();
+    // Every message received so far, on its way through the middleware to the events
+    private routed: Promise<unknown> = Promise.resolve();
 
     constructor(
         info: SessionConnectionInfo,
         options: EngineOptions,
         supervisor: SupervisorClient,
         logging: { level?: LogThreshold | undefined; logger?: LoggerFunction | undefined } = {},
-        rHelperFor?: (options: EngineOptions) => RHelper | undefined,
         ensureR?: EnsureR
     ) {
         super();
         this.info = info;
         this.currentOptions = options;
         this.supervisor = supervisor;
-        this.rHelperFor = rHelperFor;
         this.ensureR = ensureR;
         this.logger = new Logger(options.logger ?? logging.logger, logging.level);
         this.on('message', (message: JupyterMessage) => {
-            this.recordExecutionHistory(message);
+            if (OUTPUT_TYPES.has(message.msgType)) this.runs.get(message.parentMsgId)?.output.push(message);
             this.settleRequest(message);
             this.trackExecutionState(message);
             this.routeComm(message);
@@ -277,24 +234,6 @@ export class Session extends EventEmitter {
         if (options.enableMetrics) {
             this.middleware.use(new MetricsMiddleware());
         }
-
-        // Adapter exposing the same `{ execute(code): msgId }` shape the
-        // native addon used to provide directly -- ExecutionQueue's
-        // single-flight/timeout/msgId-correlation logic
-        // (lib/execution/execution-queue.ts) is reused completely
-        // unmodified, it just sends over the WebSocket now instead of
-        // calling into an in-process addon. The id is generated here
-        // (client-side) rather than returned from the "addon", since the
-        // supervisor has no synchronous return path over a WS send.
-        const wsAddon = {
-            execute: (code: string, options: ExecutionOptions = {}): string => {
-                const id = randomUUID();
-                this.send({ type: 'execute', id, code, options });
-                return id;
-            }
-        };
-        // answered (or given up on, after its own timeout) before the queue sends the next cell
-        this.queue = new ExecutionQueue(wsAddon, this, options.queueSize, this.logger, () => this.interrupt());
 
         this.readyPromise = this.connect();
     }
@@ -361,7 +300,7 @@ export class Session extends EventEmitter {
                 this.logger.error(`Session ${this.info.sessionId} connection closed unexpectedly`);
                 this.dead = 'the connection to the supervisor was lost';
                 this.emit('exit', { reason: 'WebSocket connection to the supervisor closed unexpectedly' });
-                this.queue.clear();
+                this.rejectWaiting();
                 this.closeAllComms('connection lost');
                 this.rejectPendingRequests(new Error('WebSocket connection to the supervisor closed unexpectedly'));
             });
@@ -389,7 +328,7 @@ export class Session extends EventEmitter {
         }
 
         this.logger.info(`Restarting session ${this.info.sessionId}`);
-        this.queue.clear();
+        this.rejectWaiting();
         this.closeAllComms('kernel restarted');
         // The supervisor replaces a session's options wholesale, so send the
         // merge -- a restart that only switches rHome must keep the
@@ -401,14 +340,14 @@ export class Session extends EventEmitter {
         // while the restart is still in flight waits for the new connection
         // instead of racing the old (already-dead-or-dying) one.
         this.rejectPendingRequests(new Error('Session is restarting'));
+        this.restarting = true;
         this.dead = undefined;
         const shutdownReply = this.watchFor('shutdown_reply');
         this.readyPromise = (async () => {
             try {
-                const mergedOptions = merged ? await withDiscoveredRuntime(merged) : undefined;
-                await this.supervisor.restartSession(this.info, mergedOptions);
-                if (mergedOptions) {
-                    this.currentOptions = mergedOptions;
+                const used = await this.supervisor.restartSession(this.info, merged);
+                if (merged) {
+                    this.currentOptions = withUsed(merged, used);
                 }
             } finally {
                 // The supervisor sent the old kernel a real shutdown_request
@@ -422,7 +361,11 @@ export class Session extends EventEmitter {
             await this.connect();
         })();
 
-        await this.readyPromise;
+        try {
+            await this.readyPromise;
+        } finally {
+            this.restarting = false;
+        }
         this.logger.info(`Session ${this.info.sessionId} restarted`);
         this.emit('restarted');
     }
@@ -431,66 +374,17 @@ export class Session extends EventEmitter {
         this.ws?.send(JSON.stringify(frame));
     }
 
-    // Buckets every iopub message this session produces by which
-    // execute_request it belongs to, purely from the messages themselves --
-    // execute_input's own content.code/execution_count is enough to start a
-    // new entry, so this needs no separate bookkeeping of the original
-    // execute() call. Mirrors tools/playground/server.js's recordHistory(),
-    // now available to every consumer of this library, not just that one
-    // demo tool.
-    private recordExecutionHistory(message: JupyterMessage): void {
-        if (message.msgType === 'execute_input') {
-            const entry: ExecutionHistoryEntry = {
-                code: (message.content as { code?: string })?.code ?? '',
-                executionCount: (message.content as { execution_count?: number })?.execution_count,
-                time: Date.now(),
-                messages: []
-            };
-            this.executionHistory.push(entry);
-            this.executionHistoryByMsgId.set(message.parentMsgId, entry);
-            if (this.executionHistory.length > MAX_EXECUTION_HISTORY_ENTRIES) {
-                const removed = this.executionHistory.shift();
-                if (removed) {
-                    for (const [msgId, e] of this.executionHistoryByMsgId) {
-                        if (e === removed) {
-                            this.executionHistoryByMsgId.delete(msgId);
-                            break;
-                        }
-                    }
-                }
-            }
-            return;
+    private async handleMessage(text: string, history: HistoryCopy): Promise<void> {
+        const record = (message: JupyterMessage) => history.add(message);
+        try {
+            const processed = await this.middleware.process(text);
+            this.once('message', record);
+            await this.router.route(processed); // (emits 'message' at once)
+        } catch (error) {
+            this.off('message', record);
+            this.logger.error('Error handling message', error);
+            this.emit('error', error);
         }
-        // A stale input_request makes no sense to keep around -- by the
-        // time anyone reads getHistory(), it's either long since been
-        // answered (over the stdin channel, which never shows up as a
-        // 'message' event -- see the class doc on sendInputReply()) or
-        // whatever was blocked on it is long gone either way.
-        if (message.msgType === 'input_request') {
-            return;
-        }
-        const entry = this.executionHistoryByMsgId.get(message.parentMsgId);
-        if (entry) {
-            entry.messages.push(message);
-            if (message.msgType === 'stream') {
-                this.boundStreamHistory(entry, streamLength(message));
-            }
-        }
-    }
-
-    // Drops the oldest stream messages of `entry` until it holds at most
-    // MAX_HISTORY_STREAM_CHARS of stream text.
-    private boundStreamHistory(entry: ExecutionHistoryEntry, added: number): void {
-        let total = (this.historyStreamChars.get(entry) ?? 0) + added;
-        while (total > MAX_HISTORY_STREAM_CHARS) {
-            const index = entry.messages.findIndex((m) => m.msgType === 'stream');
-            // Keep at least the message that was just added.
-            if (index < 0 || index === entry.messages.length - 1) break;
-            total -= streamLength(entry.messages[index]);
-            entry.messages.splice(index, 1);
-            entry.truncated = true;
-        }
-        this.historyStreamChars.set(entry, total);
     }
 
     private async handleFrame(text: string, onReady: () => void): Promise<void> {
@@ -506,15 +400,27 @@ export class Session extends EventEmitter {
                 onReady();
                 break;
 
-            case 'message':
-                try {
-                    const processed = await this.middleware.process(text);
-                    await this.router.route(processed);
-                } catch (error) {
-                    this.logger.error('Error handling message', error);
-                    this.emit('error', error);
-                }
+            case 'message': {
+                // (as it is now: what came before an answer with the whole history is in that)
+                const handled = this.handleMessage(text, this.history);
+                // (one whose 'error' event nobody listens to rejects: an execution's end is told all the same)
+                this.routed = Promise.allSettled([this.routed, handled]);
+                await handled;
                 break;
+            }
+
+            case 'executed':
+                await this.routed; // its output, first
+                this.settleRun(String(frame.id), frame as unknown as ExecutedFrame);
+                break;
+
+            case 'answer': {
+                const ask = this.asks.get(String(frame.id));
+                this.asks.delete(String(frame.id));
+                if (typeof frame.error === 'string') ask?.reject(new Error(frame.error));
+                else ask?.resolve(frame.result);
+                break;
+            }
 
             case 'log': {
                 // A logger callback can't cross the process boundary to the
@@ -534,22 +440,41 @@ export class Session extends EventEmitter {
                     this.logger.error(`R session process for ${this.info.sessionId} exited unexpectedly: ${reason}`);
                     this.dead = reason;
                     this.emit('exit', { reason });
-                    this.queue.clear();
+                    this.rejectWaiting();
                     this.closeAllComms('kernel exited');
                     this.rejectPendingRequests(new Error(`Session process exited: ${reason}`));
                 }
                 break;
 
+            case 'kernelRestarted':
+                // Asked for by another client of this session (this one's own restart() is on its way to a new
+                // connection by itself): what was running went with the old kernel.
+                if (!this.stopped && !this.restarting) {
+                    this.logger.info(`Session ${this.info.sessionId} was restarted by another client`);
+                    const reason = 'The kernel was restarted by another client';
+                    this.dead = undefined;
+                    this.rejectWaiting(reason);
+                    this.closeAllComms('kernel restarted');
+                    this.rejectPendingRequests(new Error(reason));
+                    this.emit('restarted');
+                }
+                break;
+
             case 'requestError': {
-                // The supervisor refused a request outright (unknown type
-                // for that channel, session gone) -- no reply will ever come.
+                // The supervisor refused a request or an execution outright
+                // (unknown type for that channel, invalid option, session
+                // gone) -- no reply will ever come.
                 const id = typeof frame.id === 'string' ? frame.id : '';
                 const error = new Error(typeof frame.error === 'string' ? frame.error : 'request rejected by the supervisor');
                 const pending = this.pendingRequests.get(id);
+                const run = this.runs.get(id);
                 if (pending) {
                     clearTimeout(pending.timer);
                     this.pendingRequests.delete(id);
                     pending.reject(error);
+                } else if (run) {
+                    this.runs.delete(id);
+                    run.reject(error);
                 } else {
                     // Fire-and-forget (comm_*): nothing awaiting it.
                     this.emit('requestError', { id, error });
@@ -567,58 +492,84 @@ export class Session extends EventEmitter {
         return this.readyPromise;
     }
 
+    /**
+     * Runs code and resolves with what came of it. The supervisor runs a session's executions one at a time, in the
+     * order they were sent, whichever client sent them; see ExecutionOptions for `timeout`, `stopOnError`, ...
+     */
     async execute(code: string, options: ExecutionOptions = {}): Promise<ExecutionResult> {
+        await this.whenAlive();
+        const id = randomUUID();
+        const done = this.expectRun(id);
+        this.send({ type: 'execute', id, code, options: { ...options, timeout: options.timeout ?? DEFAULT_EXECUTION_TIMEOUT_MS } });
+        return done;
+    }
+
+    /**
+     * Has the supervisor run code with nobody waiting for it: in the same queue as execute(), without a timeout unless
+     * given, and also when this process has ended. The job says how it is, waits for it and cancels it.
+     */
+    async submit(code: string, options: ExecutionOptions & { id?: string | undefined } = {}): Promise<Job> {
+        await this.whenAlive();
+        const { id } = await supervisorAnswer<JobInfo>(this.info, 'POST', `/sessions/${this.info.sessionId}/jobs`, { ...options, code });
+        return this.job(id);
+    }
+
+    /** A job submitted before, by whichever client. */
+    job(id: string): Job {
+        return new Job(this.info, id);
+    }
+
+    /** The jobs of this session, of all its clients, the oldest first; those that ended a while ago are forgotten. */
+    jobs(): Promise<JobInfo[]> {
+        return listJobs(this.info);
+    }
+
+    // The end of the execution `id`, and its output from now on.
+    /** @internal */
+    expectRun(id: string): Promise<ExecutionResult> {
+        return new Promise((resolve, reject) => this.runs.set(id, { output: [], resolve, reject }));
+    }
+
+    // It never came to be: nothing will be told of it.
+    /** @internal */
+    forgetRun(id: string): void {
+        this.runs.delete(id);
+    }
+
+    private settleRun(id: string, { status, executionCount, userExpressions, error }: ExecutedFrame): void {
+        const run = this.runs.get(id);
+        if (!run) return; // another client's, or given up when the connection went
+        this.runs.delete(id);
+        if (status === 'timeout' || status === 'failed') {
+            this.logger.error(`Execution ${id}: ${error}`);
+            run.reject(new Error(error));
+            return;
+        }
+        run.resolve({
+            success: status === 'ok',
+            status,
+            output: run.output,
+            ...(executionCount === undefined ? {} : { executionCount }),
+            ...(status === 'aborted' ? { aborted: true } : {}),
+            ...(error === undefined ? {} : { error: new Error(error) }),
+            ...(userExpressions === undefined ? {} : { userExpressions })
+        });
+    }
+
+    // Nothing will come any more of what the supervisor was asked for.
+    private rejectWaiting(reason = 'Queue cleared'): void {
+        const waiting = [...this.runs.values(), ...this.asks.values()];
+        this.runs.clear();
+        this.asks.clear();
+        for (const one of waiting) one.reject(new Error(reason));
+    }
+
+    // Ready to be sent something. A kernel that has ended answers nothing: said at once, not after a timeout.
+    private async whenAlive(): Promise<void> {
         await this.readyPromise;
-        // a kernel that has ended answers nothing: said at once, not after the execution's timeout
         if (this.dead !== undefined) {
             throw new Error(`The session's kernel has ended (${this.dead}); restart() starts a new one`);
         }
-        const helper = this.busyHelper();
-        if (!helper) {
-            return this.queue.execute(code, options);
-        }
-
-        // An R cell also reports, at its end, what the session has attached
-        // and defined (one more user expression, removed from the result) --
-        // what the helper needs to answer for this session while a later
-        // cell runs.
-        const running = Symbol('execution');
-        this.runningFacts.set(running, analyzeR(code));
-        const warm = setTimeout(() => helper.warm(this.busyState()), R_HELPER_WARM_MS);
-        try {
-            const result = await this.queue.execute(code, {
-                ...options,
-                userExpressions: { ...options.userExpressions, [R_STATE_KEY]: R_STATE_EXPRESSION }
-            });
-            const reported = result.userExpressions?.[R_STATE_KEY];
-            if (result.userExpressions) {
-                delete result.userExpressions[R_STATE_KEY];
-                if (Object.keys(result.userExpressions).length === 0) delete result.userExpressions;
-            }
-            this.rState = parseRState(reported) ?? this.rState;
-            return result;
-        } finally {
-            clearTimeout(warm);
-            this.runningFacts.delete(running);
-        }
-    }
-
-    // The helper for this session when it is an R session (none otherwise).
-    private busyHelper(): RHelper | undefined {
-        if ((this.currentOptions.kernelType ?? 'r') !== 'r') return undefined;
-        return this.rHelperFor?.(this.currentOptions);
-    }
-
-    // What the helper should have attached: the last reported state plus
-    // what the running cells attach themselves.
-    private busyState(): RSessionState {
-        const packages = new Set(this.rState.packages);
-        const globals = new Set(this.rState.globals);
-        for (const facts of this.runningFacts.values()) {
-            facts.packages.forEach((p) => packages.add(p));
-            facts.defines.forEach((n) => globals.add(n));
-        }
-        return { packages: [...packages], globals: [...globals] };
     }
 
     /**
@@ -628,24 +579,12 @@ export class Session extends EventEmitter {
      * timeout, or started before this client attached), and a question that waits behind it only gives up.
      */
     async loadedRPackages(): Promise<string[] | undefined> {
-        if ((this.currentOptions.kernelType ?? 'r') !== 'r' || this.queue.busy || this.isStopped || this.executionState === 'busy') return undefined;
+        if ((this.currentOptions.kernelType ?? 'r') !== 'r' || this.isStopped) return undefined;
         try {
-            const result = await this.queue.execute('', {
-                silent: true,
-                storeHistory: false,
-                userExpressions: { [R_STATE_KEY]: R_STATE_EXPRESSION },
-                timeout: 10_000,
-                interruptOnTimeout: false
-            });
-            return parseRState(result.userExpressions?.[R_STATE_KEY])?.loaded;
+            return (await this.ask<{ packages: string[] | null }>('loaded-packages')).packages ?? undefined;
         } catch {
             return undefined;
         }
-    }
-
-    // Whether `msgType` sent now would wait for a running cell.
-    private waitsForCell(msgType: string): boolean {
-        return this.queue.busy && !(ANSWERED_WHILE_BUSY[this.currentOptions.kernelType ?? 'r'] ?? []).includes(msgType);
     }
 
     /**
@@ -665,25 +604,34 @@ export class Session extends EventEmitter {
     }
 
     /**
-     * This session's own local record of every execute() call it has made
-     * and what each one produced (code + every iopub message), for as long
-     * as this Session object has been alive. Purely in-memory and
-     * process-local -- gone if the process holding this Session restarts,
-     * same as the Session object itself. Useful for e.g. rebuilding a UI's
-     * transcript after some *other* thing (not this process) reconnects to
-     * it, or for inspecting what actually ran without threading your own
-     * bookkeeping through every execute() call site.
+     * What the session ran and what each execution produced (code + every
+     * iopub message): the last 200, whichever client ran them. The
+     * supervisor keeps it for as long as the session lives, restarts of the
+     * kernel included, so a session attached to with attachSession() has
+     * what ran before. For e.g. rebuilding a UI's transcript.
      *
-     * Not the same thing as queryKernelHistory(): this is this session's
-     * own bookkeeping (full fidelity -- includes actual output, which the
-     * kernel's own history manager doesn't track), while that one asks the
-     * *kernel itself* what it remembers running (input code only,
-     * authoritative even if some other client executed it, but capped by
-     * this process's own historical view of it, and lost across a kernel
-     * restart the same as the kernel's own memory of it is).
+     * Not the same thing as queryKernelHistory(): that one asks the *kernel
+     * itself* what it remembers running (input code only, lost when the
+     * kernel is restarted).
      */
     getHistory(): ExecutionHistoryEntry[] {
-        return this.executionHistory;
+        return this.history.entries;
+    }
+
+    // Starts from the history the supervisor has, for a session that was there before this client.
+    /** @internal */
+    async loadHistory(): Promise<void> {
+        await this.readyPromise;
+        const id = randomUUID();
+        const loaded = new Promise<void>((resolve, reject) => {
+            this.asks.set(id, {
+                // (replaced as the answer arrives: any message after it is not in it)
+                resolve: (recorded: RecordedExecution[]) => { this.history = new HistoryCopy(recorded); resolve(); },
+                reject
+            });
+        });
+        this.send({ type: 'ask', id, what: 'history' });
+        await loaded;
     }
 
     /**
@@ -762,6 +710,11 @@ export class Session extends EventEmitter {
      * shutdown_request (stop()/restart()) -- the supervisor rejects those.
      */
     async request<T = any>(msgType: string, content: Record<string, unknown> = {}, options: { timeout?: number | undefined } = {}): Promise<T> {
+        return this.sendRequest<T>(msgType, content, options);
+    }
+
+    // `waitForCell`: false has the supervisor say so, rather than wait, when a complete/inspect can't be answered now.
+    private async sendRequest<T>(msgType: string, content: Record<string, unknown>, options: BusyRequestOptions): Promise<T> {
         await this.readyPromise;
 
         const id = randomUUID();
@@ -782,7 +735,7 @@ export class Session extends EventEmitter {
                 timer
             });
 
-            this.send({ type: 'request', id, channel, msgType, content });
+            this.send({ type: 'request', id, channel, msgType, content, ...(options.waitForCell === false ? { waitForCell: false } : {}) });
         });
     }
 
@@ -920,11 +873,9 @@ export class Session extends EventEmitter {
      * kernelInfo(), which would wait for the running code to finish.
      */
     async status(): Promise<SessionStatusInfo> {
-        const res = await fetch(`${this.info.httpBase}/sessions/${this.info.sessionId}`, { headers: supervisorHeaders(this.info.token) });
-        if (!res.ok) {
-            throw new Error(`Could not read the status of session ${this.info.sessionId} (HTTP ${res.status})`);
-        }
-        return await res.json() as SessionStatusInfo;
+        const { status, body } = await supervisorRequest(this.info, 'GET', `/sessions/${this.info.sessionId}`);
+        if (status !== 200) throw new Error(`Could not read the status of session ${this.info.sessionId} (HTTP ${status})`);
+        return body as SessionStatusInfo;
     }
 
     /**
@@ -935,28 +886,13 @@ export class Session extends EventEmitter {
      * [ANSWERED_BY] is 'helper'). See BusyRequestOptions for `waitForCell`.
      */
     async complete(code: string, cursorPos: number = code.length, options: BusyRequestOptions = {}): Promise<CompleteReplyContent> {
-        const content = { code, cursor_pos: cursorPos };
-        const helper = this.waitsForCell('complete_request') ? this.busyHelper() : undefined;
-        if (helper) {
-            try {
-                const state = this.busyState();
-                const reply = await helper.ask<CompleteReplyContent>('complete_request', content, state);
-                const merged = mergeCompletions(reply, code, cursorPos, [...state.globals, ...analyzeR(code).defines]);
-                return { ...reply, ...merged, metadata: { ...reply.metadata, [ANSWERED_BY]: 'helper' } };
-            } catch (error) {
-                this.logger.debug(`The R helper could not complete while the session is busy: ${(error as Error).message}`);
-            }
-        }
-        if (options.waitForCell === false && this.waitsForCell('complete_request')) {
-            return { status: 'ok', matches: [], cursor_start: cursorPos, cursor_end: cursorPos, metadata: { [KERNEL_BUSY]: true } };
-        }
-        const reply = await this.request<CompleteReplyContent>('complete_request', content, { timeout: options.timeout });
-        // R's completer knows only what exists in the session; names defined
-        // earlier in the code being typed (not run yet) come from reading it.
-        if ((this.currentOptions.kernelType ?? 'r') === 'r' && reply.status === 'ok') {
-            return { ...reply, ...mergeCompletions(reply, code, cursorPos, analyzeR(code).defines) };
-        }
-        return reply;
+        return this.sendRequest<CompleteReplyContent>('complete_request', { code, cursor_pos: cursorPos }, this.busyRequest(options));
+    }
+
+    // A complete/inspect: while an R session is busy, its helper may take longer than a kernel would.
+    private busyRequest(options: BusyRequestOptions): BusyRequestOptions {
+        const helped = (this.currentOptions.kernelType ?? 'r') === 'r' && (this.runs.size > 0 || this.asks.size > 0 || this.executionState === 'busy');
+        return { ...options, timeout: options.timeout ?? (helped ? BUSY_R_REQUEST_TIMEOUT_MS : undefined) };
     }
 
     /**
@@ -969,20 +905,7 @@ export class Session extends EventEmitter {
      * `waitForCell`.
      */
     async inspect(code: string, cursorPos: number = code.length, detailLevel: 0 | 1 = 0, options: BusyRequestOptions = {}): Promise<InspectReplyContent> {
-        const content = { code, cursor_pos: cursorPos, detail_level: detailLevel };
-        const helper = this.waitsForCell('inspect_request') ? this.busyHelper() : undefined;
-        if (helper) {
-            try {
-                const reply = await helper.ask<InspectReplyContent>('inspect_request', content, this.busyState());
-                if (reply.found) return { ...reply, metadata: { ...reply.metadata, [ANSWERED_BY]: 'helper' } };
-            } catch (error) {
-                this.logger.debug(`The R helper could not inspect while the session is busy: ${(error as Error).message}`);
-            }
-        }
-        if (options.waitForCell === false && this.waitsForCell('inspect_request')) {
-            return { status: 'ok', found: false, data: {}, metadata: { [KERNEL_BUSY]: true } };
-        }
-        return this.request<InspectReplyContent>('inspect_request', content, { timeout: options.timeout });
+        return this.sendRequest<InspectReplyContent>('inspect_request', { code, cursor_pos: cursorPos, detail_level: detailLevel }, this.busyRequest(options));
     }
 
     /**
@@ -1043,11 +966,7 @@ export class Session extends EventEmitter {
      * sessions have a dataset instead: stataDataset().
      */
     async listVariables(options: { timeout?: number | undefined } = {}): Promise<SessionVariable[]> {
-        const timeout = options.timeout ?? 60_000;
-        if (this.currentOptions.kernelType === 'python') {
-            return this.callCarpo<SessionVariable[]>('.jovian_variables', '', timeout);
-        }
-        return this.rpc<SessionVariable[]>('var_list', {}, timeout);
+        return this.ask<SessionVariable[]>('variables', {}, options.timeout);
     }
 
     /**
@@ -1056,51 +975,23 @@ export class Session extends EventEmitter {
      * `start` (1, the first), with its columns and number of rows.
      */
     async readTable(name: string, options: { start?: number | undefined; count?: number | undefined; timeout?: number | undefined } = {}): Promise<TablePage> {
-        const request = { name, start: options.start ?? 1, count: options.count ?? 100 };
-        const timeout = options.timeout ?? 120_000;
-        if (this.currentOptions.kernelType === 'python') {
-            return this.callCarpo<TablePage>('.jovian_table', JSON.stringify(request), timeout);
-        }
-        return this.rpc<TablePage>('var_table', request, timeout);
+        return this.ask<TablePage>('table', { name, start: options.start, count: options.count }, options.timeout);
     }
 
-    // A request Carpo answers itself, as a user expression of a silent execution: no output, no execution count.
-    private async callCarpo<T>(key: string, expression: string, timeout: number): Promise<T> {
-        const result = await this.execute('', { silent: true, userExpressions: { [key]: expression }, timeout });
-        const reply = result.userExpressions?.[key] as { status?: string; ename?: string; evalue?: string; data?: Record<string, unknown> } | undefined;
-        if (!reply || reply.status !== 'ok') {
-            throw new Error(`${key.slice(1)} failed: ${reply?.evalue || reply?.ename || 'no reply'}`);
-        }
-        return JSON.parse(String(reply.data?.['text/plain'] ?? 'null')) as T;
-    }
-
-    // A request Callisto answers itself, as a user expression of a silent execution: no output, no execution count.
+    // Something the supervisor asks the kernel and answers itself, in its turn among the session's executions.
+    // `timeout`: the supervisor's own when not given.
     /** @internal */
-    async stataCall<T>(key: string, expression: string, timeout: number): Promise<T> {
-        if (this.currentOptions.kernelType !== 'stata') {
-            throw new Error(`${key.slice(1)}: only for Stata sessions (Callisto)`);
-        }
-        const result = await this.execute('', { silent: true, userExpressions: { [key]: expression }, timeout });
-        const reply = result.userExpressions?.[key] as { status?: string; evalue?: string; data?: Record<string, unknown> } | undefined;
-        if (!reply || reply.status !== 'ok') {
-            throw new Error(`${key.slice(1)} failed: ${reply?.evalue ?? 'no reply'}`);
-        }
-        return JSON.parse(String(reply.data?.['text/plain'] ?? 'null')) as T;
+    async ask<T>(what: string, args: Record<string, unknown> = {}, timeout?: number, id: string = randomUUID()): Promise<T> {
+        await this.whenAlive();
+        const answer = new Promise<T>((resolve, reject) => this.asks.set(id, { resolve, reject }));
+        this.send({ type: 'ask', id, what, args, timeout });
+        return answer;
     }
 
-    // A hera RPC, answered as a user expression of a silent execution: no output, no execution count.
+    // A function of hera's in an R session (.jv.rpc.*).
     /** @internal */
     async rpc<T>(method: string, args: Record<string, unknown>, timeout: number): Promise<T> {
-        if ((this.currentOptions.kernelType ?? 'r') !== 'r') {
-            throw new Error(`${method}: only for R sessions (Elara)`);
-        }
-        const key = '.jovian_rpc';
-        const result = await this.execute('', { silent: true, userExpressions: { [key]: rpcCode(method, args) }, timeout });
-        const reply = result.userExpressions?.[key] as { status?: string; evalue?: string; data?: Record<string, unknown> } | undefined;
-        if (!reply || reply.status !== 'ok') {
-            throw new Error(`${method} failed: ${reply?.evalue ?? 'no reply'}`);
-        }
-        return JSON.parse(String(reply.data?.['text/plain'] ?? 'null')) as T;
+        return this.ask<T>('r', { method, args }, timeout);
     }
 
     commInfo(targetName?: string): Promise<CommInfoReplyContent> {
@@ -1164,7 +1055,7 @@ export class Session extends EventEmitter {
         }
         this.stopped = true;
         this.logger.info(`Stopping session ${this.info.sessionId}`);
-        this.queue.clear();
+        this.rejectWaiting();
         this.closeAllComms('session stopped');
         this.rejectPendingRequests(new Error('Session stopped'));
         const shutdownReply = this.watchFor('shutdown_reply');
@@ -1173,7 +1064,7 @@ export class Session extends EventEmitter {
         } finally {
             await shutdownReply(SHUTDOWN_REPLY_WAIT_MS);
         }
-        this.ws?.close();
+        await this.closeSocket();
         this.emit('stopped');
     }
 
@@ -1185,12 +1076,16 @@ export class Session extends EventEmitter {
     disconnect(): Promise<void> {
         if (this.stopped) return Promise.resolve();
         this.stopped = true;
-        this.queue.clear();
+        this.rejectWaiting();
         this.rejectPendingRequests(new Error('Session was disconnected'));
+        return this.closeSocket();
+    }
+
+    // Resolves once the socket has really closed: a process that exits
+    // with it still closing trips an assertion in Node on Windows.
+    private closeSocket(): Promise<void> {
         const ws = this.ws;
         if (!ws || ws.readyState === WebSocket.CLOSED) return Promise.resolve();
-        // Resolves once the socket has really closed: a process that exits
-        // with it still closing trips an assertion in Node on Windows.
         return new Promise((resolve) => {
             const done = () => { clearTimeout(timer); resolve(); };
             const timer = setTimeout(done, 2000);
@@ -1207,7 +1102,7 @@ export class Session extends EventEmitter {
             // Without this, an execute() call still in flight when kill()
             // runs (e.g. one blocked waiting on a crashed kernel) never
             // settles -- closing the socket alone doesn't reject it.
-            this.queue.clear();
+            this.rejectWaiting();
             this.rejectPendingRequests(new Error('Session was killed'));
             this.ws?.close();
         }
@@ -1220,18 +1115,7 @@ export class SessionManager {
     private readonly logger: Logger;
     private readonly supervisor: SupervisorClient;
     private readonly sessions = new Set<Session>();
-    // ensureRPackage()'s packages sessions, by R and libraries: kept warm between installs, stopped when idle
-    // (inUse: the installs that have it now -- it is idle, and its timer runs, only at none)
-    private readonly packagesSessions = new Map<string, { session: Promise<Session>; inUse: number; idle?: ReturnType<typeof setTimeout> }>();
-    // The R libraries and Python environments of the sessions being started: they use them from the moment they are
-    // asked for, not only once the supervisor has started them
-    private readonly starting = new Map<symbol, string>();
-    // R libraries and Python environments an install is replacing packages in: a new session on one waits for it
-    private readonly installHolds = new Map<string, Promise<void>>();
     private exitHandlerRegistered = false;
-    private readonly busyHelperEnabled: boolean;
-    // One helper R process per R installation (see r-helper.ts).
-    private readonly rHelpers = new Map<string, RHelper>();
 
     /**
      * Quiet by default: only one-time setup notices, warnings and errors are
@@ -1247,12 +1131,31 @@ export class SessionManager {
         const persistent = options.persistent === true ? {} : options.persistent || undefined;
         this.supervisor = new SupervisorClient(this.logger, {
             forwardKernelOutput,
+            busyHelper: options.busyHelper ?? true,
+            args: supervisorArgs(options),
             persistent: persistent && {
                 stateFile: persistent.stateFile ?? joinPath(homedir(), '.jovian', 'supervisor.json'),
                 idleShutdownMinutes: persistent.idleShutdownMinutes ?? 60
             }
         });
-        this.busyHelperEnabled = options.busyHelper ?? true;
+    }
+
+    /**
+     * Anything else of the supervisor's HTTP API (docs/protocol.md), which starts if it isn't running:
+     * `request('GET', '/hosting/apps')`. Resolves with the JSON answer; rejects with the supervisor's reason.
+     */
+    async request<T = any>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T> {
+        return supervisorAnswer<T>(await this.supervisor.endpoint(), method, path, body);
+    }
+
+    /** The sessions whose history is on disk (SessionManagerOptions.history), the last used first. */
+    async savedHistories(): Promise<SavedHistory[]> {
+        return (await this.request<{ sessions: SavedHistory[] }>('GET', '/history')).sessions;
+    }
+
+    /** What a session of savedHistories() ran, as Session.getHistory() has it. */
+    async savedHistory(sessionId: string): Promise<ExecutionHistoryEntry[]> {
+        return new HistoryCopy(await this.request<RecordedExecution[]>('GET', `/history/${encodeURIComponent(sessionId)}`)).entries;
     }
 
     /**
@@ -1267,9 +1170,8 @@ export class SessionManager {
     /**
      * A Session for one that already exists in the supervisor (from
      * listSessions()): reconnects to its kernel, which kept running. Its
-     * options are the ones it was created with. What it printed while no
-     * client was connected is not replayed; its kernel-side history is
-     * (queryKernelHistory()).
+     * options are the ones it was created with, and getHistory() has what it
+     * ran before, with its output.
      */
     async attachSession(sessionId: string): Promise<Session> {
         const existing = [...this.sessions].find((s) => s.info.sessionId === sessionId);
@@ -1279,16 +1181,15 @@ export class SessionManager {
         if (!listed) {
             throw new Error(`The supervisor has no session ${sessionId}`);
         }
-        const options: EngineOptions = Object.fromEntries(
-            Object.entries(listed.options ?? { kernelType: listed.kernelType }).filter(([, value]) => value !== '' && value !== undefined)
-        );
+        const options: EngineOptions = listed.options ? givenOptions(listed.options) : { kernelType: listed.kernelType as EngineOptions['kernelType'] };
         const info = await this.supervisor.connectionFor(sessionId);
         const session = new Session(info, options, this.supervisor, { level: this.logLevel, logger: this.customLogger },
-            (current) => this.rHelperFor(current), (request, options) => this.ensureRPackage(request, options));
+            (request, options) => this.ensureRPackage(request, options));
         this.sessions.add(session);
         this.registerExitHandler();
         try {
             await session.ready();
+            await session.loadHistory();
         } catch (error) {
             this.sessions.delete(session);
             throw error;
@@ -1307,50 +1208,22 @@ export class SessionManager {
             await this.stopAll();
             return;
         }
-        // The manager's own sessions -- the packages sessions of its installs and the helper R processes -- are
-        // nobody's to attach to later: stopped, not left running in the supervisor.
-        const packages = [...this.packagesSessions.values()];
-        this.packagesSessions.clear();
-        await Promise.all(packages.map(async (entry) => {
-            if (entry.idle) clearTimeout(entry.idle);
-            const session = await entry.session.catch(() => undefined);
-            await session?.stop().catch(() => undefined);
-        }));
-        await Promise.all([...this.rHelpers.values()].map((helper) => helper.stop()));
-        this.rHelpers.clear();
         await Promise.all([...this.sessions].filter((session) => !session.isStopped).map((session) => session.disconnect()));
         this.sessions.clear();
     }
 
     /** Creates a new R session in its own OS process and waits for it to be ready. */
     async createSession(requested: EngineOptions = {}): Promise<Session> {
-        // Paths made absolute against this process's working directory, then
-        // R / Python / Stata found when rHome / pythonHome / stataHome were not
-        // given (see runtimes.ts). Nothing is installed first: the R kernel
+        // Paths made absolute against this process's working directory. The supervisor finds R / Python / Stata when
+        // rHome / pythonHome / stataHome were not given, and says which. Nothing is installed first: the R kernel
         // carries its own R code (hera) and needs no R package.
-        const options = await withDiscoveredRuntime(withAbsolutePaths(requested));
-        // an R session doesn't start on a library, nor a Python session on an environment, while an install replaces its packages
-        const library = firstLibrary(options) ?? sessionVenv(options);
-        // (looked at again after each wait: another install may have taken the library meanwhile)
-        for (let hold = library && this.installHolds.get(library); hold; hold = this.installHolds.get(library!)) {
-            this.logger.info(`Waiting for the install into ${library} to finish before starting the session`);
-            await hold;
-        }
-        // Using the library from here on, with nothing awaited since the hold was looked at: an install that looks at
-        // who uses a library after holding it sees this session, though the supervisor has yet to start it.
-        const starting = Symbol('starting');
-        if (library) this.starting.set(starting, library);
-        let session: Session;
-        try {
-            const info = await this.supervisor.createSession(options);
-            session = new Session(info, options, this.supervisor, { level: this.logLevel, logger: this.customLogger },
-                // the packages session has no helper: nothing is asked of it while it installs
-                (current) => this.packagesSessionIds.has(info.sessionId) ? undefined : this.rHelperFor(current),
-                (request, options) => this.ensureRPackage(request, options));
-            this.sessions.add(session);
-        } finally {
-            this.starting.delete(starting);
-        }
+        const given = withAbsolutePaths(requested);
+        // (waits there while an install replaces packages in its library or environment)
+        const { info, used } = await this.supervisor.createSession(given);
+        const options = withUsed(given, used);
+        const session = new Session(info, options, this.supervisor, { level: this.logLevel, logger: this.customLogger },
+            (request, options) => this.ensureRPackage(request, options));
+        this.sessions.add(session);
         this.registerExitHandler();
 
         try {
@@ -1365,189 +1238,51 @@ export class SessionManager {
 
     /**
      * Installs or updates an R package, and what its dependency tree needs, into the first of `options.libraries`.
-     * The work runs in a packages session of this manager's -- an R session of its own, kept warm between installs and
+     * The work runs in a packages session of the supervisor's -- an R session of its own, kept warm between installs and
      * stopped after a few idle minutes -- never in a caller's session. An update that would replace packages waits
-     * while this manager's other sessions use the library, and they start only once it is done. See r-packages.ts.
+     * while the supervisor's other sessions on the library have them loaded, and new ones start only once it is done.
      */
     ensureRPackage(request: EnsureRPackageRequest, options: EnsureRPackageOptions): Promise<RPackageResult> {
-        return ensureRPackageIn(this.packagesHost(), request, options);
+        this.registerExitHandler();
+        return this.supervisor.install<RPackageResult, RPackageProgress>('r', {
+            ...request,
+            rHome: resolvePath(options.rHome),
+            libraries: (options.libraries ?? []).filter((library) => library.length > 0).map((library) => resolvePath(library)),
+            minRVersion: options.minRVersion,
+            onDemandField: options.onDemandField,
+            timeoutMs: options.timeoutMs,
+            whenInUse: options.whenInUse
+        }, options);
     }
 
     /**
      * Installs what a Python app needs into the virtual environment `venvDir` (made by ensurePythonEnvironment()), with
-     * pip in a process of its own. An install that would replace packages already installed waits while this manager's
+     * pip in a process of its own. An install that would replace packages already installed waits while the supervisor's
      * Python sessions use the environment (their `venvPath`), and new ones on it start only once it is done. With no
-     * session on it, pip isn't asked first what it would replace: new sessions wait for the whole install. See
-     * python-packages.ts.
+     * session on it, pip isn't asked first what it would replace: new sessions wait for the whole install.
      */
     ensurePythonPackages(venvDir: string, request: PythonPackageRequest, options: PythonPackageOptions = {}): Promise<PythonPackageResult> {
-        return ensurePythonPackagesIn(this.pythonHost(), venvDir, request, options);
+        this.registerExitHandler();
+        return this.supervisor.install<PythonPackageResult>('python', { ...pythonInstallRequest(request, options), venv: resolvePath(venvDir) }, { onOutput: options.onOutput });
     }
 
     /**
      * Makes the virtual environment `venvDir` with this Python when it is missing, or re-makes it when it was made from
-     * another (see ensurePythonEnvironment()). Re-making empties it: it first waits while this manager's Python sessions
-     * use it, and new ones on it start only once it is made.
+     * another (see ensurePythonEnvironment()). Re-making empties it: it first waits while the supervisor's Python
+     * sessions use it, and new ones on it start only once it is made.
      */
-    ensurePythonEnvironment(pythonExecutable: string, venvDir: string, onOutput?: (line: string) => void): Promise<void> {
-        return ensurePythonEnvironmentIn(this.pythonHost(), pythonExecutable, venvDir, onOutput);
+    async ensurePythonEnvironment(pythonExecutable: string, venvDir: string, onOutput?: (line: string) => void): Promise<void> {
+        this.registerExitHandler();
+        await this.supervisor.install('python-environment', { python: resolvePath(pythonExecutable), venv: resolvePath(venvDir) }, { onOutput });
     }
-
-    private pythonHost(): PythonPackagesHost {
-        return {
-            sessionsUsing: async (venv) => {
-                const key = libraryKey(venv);
-                return [
-                    ...[...this.sessions]
-                        .filter((session) => !session.isStopped && sessionVenv(session.options) === key)
-                        .map((session) => session.info.sessionId),
-                    ...this.startingOn(key)
-                ];
-            },
-            hold: (venv) => this.holdInstall(venv)
-        };
-    }
-
-    // New sessions on the library or environment wait from now until the function returned is called
-    private holdInstall(path: string): () => void {
-        const key = libraryKey(path);
-        let release!: () => void;
-        const held = new Promise<void>((resolve) => { release = resolve; });
-        this.installHolds.set(key, held);
-        return () => {
-            if (this.installHolds.get(key) === held) this.installHolds.delete(key);
-            release();
-        };
-    }
-
-    // The sessions being started on a library or environment (see createSession()), as sessionsUsing() names them
-    private startingOn(key: string): string[] {
-        return [...this.starting.values()].filter((library) => library === key).map(() => 'a session that is starting');
-    }
-
-    private packagesHost(): RPackagesHost {
-        return {
-            packagesSession: async (rHome, libraries) => {
-                const key = JSON.stringify([rHome, ...libraries]);
-                let entry = this.packagesSessions.get(key);
-                if (!entry) {
-                    const session = this.createSession({ kernelType: 'r', rHome, rLibs: libraries.join(delimiter), workingDirectory: tmpdir() })
-                        .then((created) => {
-                            // its errors are reported through ensureRPackage()'s result, not as the manager's
-                            created.on('error', (error: unknown) => this.logger.debug('packages session error', error));
-                            return created;
-                        });
-                    entry = { session, inUse: 0 };
-                    this.packagesSessions.set(key, entry);
-                    session.catch(() => this.packagesSessions.delete(key));
-                }
-                const current = entry;
-                const session = await current.session;
-                this.packagesSessionIds.add(session.info.sessionId);
-                if (session.isStopped) {
-                    this.packagesSessions.delete(key);
-                    return this.packagesHost().packagesSession(rHome, libraries);
-                }
-                // in use from here until released(): it is not idle, however long the install takes
-                if (current.idle) clearTimeout(current.idle);
-                current.idle = undefined;
-                current.inUse++;
-                return session;
-            },
-            released: (rHome, libraries) => {
-                const key = JSON.stringify([rHome, ...libraries]);
-                const current = this.packagesSessions.get(key);
-                if (!current || --current.inUse > 0) return;
-                current.inUse = 0;
-                // stopped after five minutes with no install using it
-                if (current.idle) clearTimeout(current.idle);
-                current.idle = setTimeout(() => {
-                    if (current.inUse > 0) return;
-                    if (this.packagesSessions.get(key) === current) this.packagesSessions.delete(key);
-                    void current.session.then((session) => session.stop().then(() => this.sessions.delete(session))).catch(() => undefined);
-                }, PACKAGES_SESSION_IDLE_MS);
-                current.idle.unref?.();
-            },
-            sessionsUsing: async (library, packages) => {
-                const key = libraryKey(library);
-                const onLibrary = [...this.sessions]
-                    .filter((session) => !session.isStopped && !this.packagesSessionIds.has(session.info.sessionId) && firstLibrary(session.options) === key);
-                // asked now, of each: what a session loaded is what can't be replaced under it (not knowing counts as yes)
-                const loaded = await Promise.all(onLibrary.map((session) => session.loadedRPackages()));
-                return [
-                    ...onLibrary
-                        .filter((_session, i) => !loaded[i] || loaded[i]!.some((name) => packages.includes(name)))
-                        .map((session) => session.info.sessionId),
-                    // one that is starting may load anything
-                    ...this.startingOn(key)
-                ];
-            },
-            hold: (library) => this.holdInstall(library),
-            stopHelpers: async (library) => {
-                // The helper R processes of the sessions on this library have their packages attached, and are not
-                // sessions: stopped here (the library is held, so none starts before the install is over), they
-                // start again when a busy session is next asked something.
-                const key = libraryKey(library);
-                const helpers = [...this.rHelpers.entries()]
-                    .filter(([options]) => firstLibrary({ kernelType: 'r', rLibs: (JSON.parse(options) as string[])[2] }) === key)
-                    .map(([, helper]) => helper);
-                await Promise.all(helpers.map((helper) => helper.stop().catch(() => undefined)));
-            }
-        };
-    }
-
-    // The ids of ensureRPackage()'s packages sessions (not "other sessions using the library")
-    private readonly packagesSessionIds = new Set<string>();
 
     /** Gracefully stops every session managed by this instance. */
     async stopAll(): Promise<void> {
-        for (const entry of this.packagesSessions.values()) {
-            if (entry.idle) clearTimeout(entry.idle);
-        }
-        this.packagesSessions.clear();
-        await Promise.all([
-            ...[...this.sessions].map((session) => session.stop()),
-            ...[...this.rHelpers.values()].map((helper) => helper.stop())
-        ]);
+        await Promise.all([...this.sessions].map((session) => session.stop()));
         this.sessions.clear();
-        this.rHelpers.clear();
         // Persistent: the supervisor is asked to stop (with any session another
         // process left in it) and forgotten.
         await this.supervisor.shutdown();
-    }
-
-    // The helper R process for sessions of this R installation (created on
-    // first use; it starts its own process only when first asked).
-    private rHelperFor(options: EngineOptions): RHelper | undefined {
-        if (!this.busyHelperEnabled) return undefined;
-        const key = JSON.stringify([options.rHome ?? '', options.rPath ?? '', options.rLibs ?? '']);
-        let helper = this.rHelpers.get(key);
-        if (!helper) {
-            helper = new RHelper(async () => {
-                // The options are the session's, already resolved (absolute,
-                // discovered): same R, same libraries, same hera.
-                const helperOptions: EngineOptions = {
-                    kernelType: 'r',
-                    rHome: options.rHome,
-                    rPath: options.rPath,
-                    rLibs: options.rLibs,
-                    pandocPath: options.pandocPath
-                };
-                // not while an install replaces the packages of its library: it attaches them
-                const library = firstLibrary(helperOptions);
-                for (let hold = library && this.installHolds.get(library); hold; hold = this.installHolds.get(library!)) {
-                    await hold;
-                }
-                this.logger.debug('Starting a helper R process to answer while R sessions are busy');
-                const info = await this.supervisor.createSession(helperOptions);
-                const session = new Session(info, helperOptions, this.supervisor, { level: this.logLevel, logger: this.customLogger });
-                session.on('error', () => { });
-                await session.ready();
-                return session;
-            });
-            this.rHelpers.set(key, helper);
-        }
-        return helper;
     }
 
     /**
@@ -1559,9 +1294,7 @@ export class SessionManager {
      */
     killAll(): void {
         for (const session of this.sessions) session.kill();
-        for (const helper of this.rHelpers.values()) helper.kill();
         this.sessions.clear();
-        this.rHelpers.clear();
         this.supervisor.kill();
     }
 
@@ -1572,7 +1305,6 @@ export class SessionManager {
         if (this.exitHandlerRegistered) return;
         this.exitHandlerRegistered = true;
         process.once('exit', () => {
-            for (const helper of this.rHelpers.values()) helper.kill();
             // Persistent: the sessions are meant to outlive this process --
             // only this process's connections to them close.
             if (this.supervisor.isPersistent) {

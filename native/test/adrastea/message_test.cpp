@@ -65,3 +65,20 @@ TEST(MessageTest, MakeHeader) {
     EXPECT_TRUE(header.contains("date"));
     EXPECT_TRUE(header.contains("version"));
 }
+
+TEST(JsonTest, WhatIsNestedTooDeepIsNotRead) {
+    const auto nested = [](std::size_t depth) { return std::string(depth, '[') + std::string(depth, ']'); };
+    EXPECT_NO_THROW(adrastea::parseJson(nested(adrastea::kMaxJsonDepth)));
+    EXPECT_THROW(adrastea::parseJson(nested(adrastea::kMaxJsonDepth + 1)), std::exception);
+    EXPECT_TRUE(adrastea::parseJson(nested(1'000'000), false).is_discarded());
+    // brackets in a string, also after an escaped quote, are not nesting; and those closed again don't count
+    EXPECT_NO_THROW(adrastea::parseJson("\"" + std::string(100'000, '[') + "\""));
+    EXPECT_NO_THROW(adrastea::parseJson("\"\\\"" + std::string(100'000, '{') + "\""));
+    std::string wide = "[[]";
+    for (int i = 0; i < 10'000; ++i) wide += ",[]";
+    EXPECT_NO_THROW(adrastea::parseJson(wide + "]"));
+}
+
+TEST(JsonTest, TextThatIsNotUtf8IsWrittenAllTheSame) {
+    EXPECT_EQ(adrastea::toText(adrastea::json("a\xff" "b")), "\"a\xEF\xBF\xBD" "b\"");
+}

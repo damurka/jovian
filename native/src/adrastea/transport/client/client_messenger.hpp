@@ -13,6 +13,8 @@ namespace adrastea
 
         void connect();
         void stopChannels();
+        void stopIopub();
+        void stopHeartbeat();
 
     private:
         zmq::socket_t m_iopubController;

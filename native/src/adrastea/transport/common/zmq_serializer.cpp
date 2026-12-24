@@ -1,9 +1,16 @@
+#include "zmq_serializer.hpp"
+
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
-#include "zmq_serializer.hpp"
-#include "adrastea/json.hpp"
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+
+#include "adrastea/json.hpp"
 
 namespace adrastea
 {
@@ -33,7 +40,7 @@ namespace adrastea
             const char* buf = msg.data<const char>();
             try {
                 // Use the ignore_cb parameter to ignore invalid UTF-8 characters
-                j = json::parse(buf, buf + msg.size(), nullptr, false, true);
+                j = parseJson({ buf, msg.size() }, false, true);
             } catch (const json::parse_error& e) {
                 // If parsing still fails, create a fallback JSON object
                 j = json::object();
@@ -160,9 +167,83 @@ namespace adrastea
             buffer_sequence buffers;
         };
 
+        // The content of a `stream` message, as its JSON text, with the middle of what it says left out: at most `most`
+        // bytes of it stay. Nothing when it is not the object of strings that such a content is.
+        std::optional<std::string> shortenStream(std::string_view content, std::size_t most)
+        {
+            std::size_t at = 0;
+            const auto blank = [&] { while (at < content.size() && content[at] == ' ') ++at; };
+            const auto next = [&](char c) { blank(); return at < content.size() && content[at] == c && ++at; };
+            // the inside of the string that begins here
+            const auto string = [&]() -> std::optional<std::pair<std::size_t, std::size_t>>
+            {
+                if (!next('"')) return std::nullopt;
+                const std::size_t begin = at;
+                while (at < content.size() && content[at] != '"') at += content[at] == '\\' ? 2 : 1;
+                if (at >= content.size()) return std::nullopt;
+                return std::pair(begin, at++);
+            };
+
+            std::size_t begin = 0;
+            std::size_t end = 0;
+            if (!next('{')) return std::nullopt;
+            do
+            {
+                const auto key = string();
+                if (!key || !next(':')) return std::nullopt;
+                const auto value = string();
+                if (!value) return std::nullopt;
+                if (content.substr(key->first, key->second - key->first) == "text") std::tie(begin, end) = *value;
+            } while (next(','));
+            if (!next('}') || end - begin <= most) return std::nullopt;
+
+            // Never inside a character or an escape, and at the end of a line when one is near.
+            constexpr std::size_t near = 64 * 1024;
+            const std::size_t half = most / 2;
+            std::size_t head = begin;
+            std::size_t tail = end;
+            bool headDone = false;
+            std::size_t headLine = 0;
+            for (std::size_t i = begin; i < end;)
+            {
+                const auto c = static_cast<unsigned char>(content[i]);
+                std::size_t size = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+                bool line = false;
+                if (c == '\\')
+                {
+                    const char what = content[i + 1];
+                    line = what == 'n';
+                    size = what == 'u' ? 6 : 2;
+                    // two for one character: \ud83d\ude00
+                    if (what == 'u' && i + 3 < end && (content[i + 2] | 0x20) == 'd' && std::strchr("89abAB", content[i + 3])) size = 12;
+                }
+                if (!headDone && i + size > begin + half)
+                {
+                    headDone = true;
+                    head = headLine != 0 && headLine + near > i ? headLine : i;
+                }
+                i += size;
+                if (!headDone && line) headLine = i;
+                if (i < end - half) continue;
+                if (tail == end) tail = i;
+                if (line && i < tail + near) tail = i;
+                if (line || i >= tail + near) break;
+            }
+            tail = std::min(tail, end);
+
+            std::string text;
+            text.reserve(most + 512);
+            text += content.substr(0, head);
+            text += "\\n[... " + std::to_string((tail - head) >> 20) + " MB of output left out: the kernel sent " + std::to_string((end - begin) >> 20) +
+                    " MB in one piece ...]\\n";
+            text += content.substr(tail);
+            return text;
+        }
+
         MessageParts deserializeMessageBase(zmq::multipart_t& wire_msg,
             const Authentication& auth,
-            bool defer_large_content)
+            bool defer_large_content,
+            std::size_t most_stream_bytes = 0)
         {
             // Popping an empty multipart hands back an invalid message that
             // ZeroMQ asserts on (aborting the process) the moment it is read.
@@ -216,7 +297,13 @@ namespace adrastea
             parts.buffers = std::move(buffers);
             if (deferred)
             {
-                parts.content_text.assign(content.data<const char>(), content.size());
+                const std::string_view whole(content.data<const char>(), content.size());
+                std::optional<std::string> shorter;
+                if (most_stream_bytes != 0 && whole.size() > most_stream_bytes && parts.header.value("msg_type", "") == "stream")
+                {
+                    shorter = shortenStream(whole, most_stream_bytes);
+                }
+                parts.content_text = shorter ? std::move(*shorter) : std::string(whole);
                 parts.content_deferred = true;
             }
             return parts;
@@ -296,10 +383,11 @@ namespace adrastea
 
     PubMessage ZmqSerializer::deserializeIopub(zmq::multipart_t& wire_msg,
         const Authentication& auth,
-        bool defer_large_content)
+        bool defer_large_content,
+        std::size_t most_stream_bytes)
     {
         std::string topic = deserializeTopic(wire_msg);
-        MessageParts parts = deserializeMessageBase(wire_msg, auth, defer_large_content);
+        MessageParts parts = deserializeMessageBase(wire_msg, auth, defer_large_content, most_stream_bytes);
         PubMessage msg(topic,
             std::move(parts.header),
             std::move(parts.parent_header),

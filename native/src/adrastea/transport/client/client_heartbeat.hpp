@@ -42,6 +42,9 @@ namespace adrastea
     private:
         void sendHeartbeatMessage();
         bool waitForAnswer(long timeout);
+        void answerStop();
+        // Between two pings; ends at once when asked to stop.
+        void pause(std::chrono::milliseconds time);
 
         zmq::socket_t m_heartbeat;
         zmq::socket_t m_controller;

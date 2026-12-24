@@ -46,7 +46,7 @@ await session.restart({ rHome: '/opt/R/4.6.0' });          // switch R installat
 
 - The kernel gets `shutdown_request` with `restart: true` (observe it as `'shutdown_reply'` with `restart === true`), a new kernel starts under the **same session id**, and the WebSocket reconnects to the same URL. `'restarted'` fires when it is ready.
 - **Options are merged.** `restart(options)` sends `{ ...session.options, ...options }`: you only pass what changes; `workingDirectory`, `rLibs`, `pandocPath`, … are kept. `session.options` reflects the new values afterwards. (The supervisor's own restart endpoint replaces options wholesale; the merge happens in the client.) To clear a field, pass `undefined` or `''`.
-- The interpreter is brand new: variables, loaded packages and the kernel's history are gone. `session.getHistory()` (client-side) and your event listeners are kept.
+- The interpreter is brand new: variables, loaded packages and the kernel's history are gone. `session.getHistory()` and your event listeners are kept.
 - Queued and running `execute()` calls reject with `Queue cleared`; pending requests with `Session is restarting`; open comms emit `'close'` (`reason: 'kernel restarted'`).
 - Restarting a session while another `restart()` for the same id is in flight waits its turn (the supervisor serialises operations per session id) — clicking "Restart" twice does not leak a kernel process.
 
@@ -65,8 +65,17 @@ Recover with `await session.restart()`: same session id, fresh kernel, `isStoppe
 
 ## Timeouts vs. kernel state
 
-`execute()`'s `timeout` only stops *your promise* — the kernel keeps running the code. After a timeout, call `interrupt()` (see [Interrupting](interrupting.md)) or `restart()` before sending more work, or the next `execute()` queues behind the still-running one.
+When `execute()`'s `timeout` fires, the supervisor interrupts the kernel, and the next `execute()` waits until that is done. With `interruptOnTimeout: false` only your promise ends: the kernel keeps running the code, and the next `execute()` waits behind it until you call `interrupt()` (see [Interrupting](interrupting.md)) or `restart()`.
 
 ## Multiple sessions
 
 Sessions are isolated processes; the supervisor multiplexes them. One session blocked in a long call does not delay another (see `examples/advanced/two-sessions.js`). Each has its own kernel state, working directory, R library path, Python interpreter and environment.
+
+## Kernels kept warm
+
+Starting R or Python is most of what `createSession()` waits for. With `new SessionManager({ warmKernels: 2 })` (`themisto --warm-kernels 2`) the supervisor starts kernels ahead, so that a session like one it had before is there at once:
+
+- It learns what to start from the sessions it is asked for: the first of its kind is started as ever. "Its kind" is the same options, limits included; only the working directory may differ (not when it has an `.Rprofile` or `.Renviron`, which R reads as it starts).
+- Each waiting kernel is a process with its memory (about 90 MB for R), and is not in `listSessions()`.
+- An install never waits for one: those on the library it changes are ended.
+- It is for R and Python sessions. The others, and hosted Shiny apps, are started as ever.

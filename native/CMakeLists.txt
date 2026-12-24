@@ -132,12 +132,63 @@ set(THEMISTO_SOURCES
     ${JOVIAN_SOURCE_DIR}/themisto/kernel_process.hpp
     ${JOVIAN_SOURCE_DIR}/themisto/http_api.cpp
     ${JOVIAN_SOURCE_DIR}/themisto/http_api.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/http_server.hpp
     ${JOVIAN_SOURCE_DIR}/themisto/ws_relay.cpp
     ${JOVIAN_SOURCE_DIR}/themisto/ws_relay.hpp
     ${JOVIAN_SOURCE_DIR}/themisto/access.cpp
     ${JOVIAN_SOURCE_DIR}/themisto/access.hpp
     ${JOVIAN_SOURCE_DIR}/themisto/activity.hpp
     ${JOVIAN_SOURCE_DIR}/themisto/outbox.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/session_hub.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/session_hub.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/client_connection.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/client_connection.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/kernelspecs.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/kernelspecs.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/runtimes.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/runtimes.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/this_machine.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/r_code.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/r_code.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/program.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/program.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/library_lock.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/library_lock.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/library_use.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/library_use.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/kernel_calls.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/kernel_calls.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/cell_queue.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/cell_queue.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/warm_kernels.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/warm_kernels.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/app_host.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/app_host.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/app_proxy.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/app_proxy.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/history_store.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/history_store.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/jobs.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/jobs.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/session_asks.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/session_asks.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/busy_helpers.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/busy_helpers.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/installs.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/installs.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/r_packages.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/r_packages.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/python_packages.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/python_packages.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/auth.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/auth.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/jupyterhub.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/jupyterhub.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/contents.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/contents.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/jupyter_api.cpp
+    ${JOVIAN_SOURCE_DIR}/themisto/jupyter_api.hpp
+    ${JOVIAN_SOURCE_DIR}/themisto/iso_time.hpp
 )
 
 set(ELARA_EXE_SOURCES
@@ -412,6 +463,9 @@ if (JOVIAN_BUILD_THEMISTO)
         ixwebsocket::ixwebsocket
     )
 
+    # A cell may be large (the default is 16 MB); the local relay has no limit.
+    target_compile_definitions(themisto PRIVATE CPPHTTPLIB_WEBSOCKET_MAX_PAYLOAD_LENGTH=268435456)
+
     set_target_properties(themisto PROPERTIES
         MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 
@@ -420,6 +474,8 @@ if (JOVIAN_BUILD_THEMISTO)
         # entropy -- not pulled in transitively by the vcpkg port on this
         # setup, so link it explicitly rather than relying on that.
         target_link_libraries(themisto PRIVATE bcrypt)
+        # Narrow strings are UTF-8 throughout (see the manifest).
+        target_sources(themisto PRIVATE ${JOVIAN_SOURCE_DIR}/themisto/themisto.manifest)
     endif ()
 
     jovian_apply_platform_guid_define(themisto)

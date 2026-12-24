@@ -21,7 +21,7 @@ console.log(result.success);                            // false — the executi
 | The interrupted `execute()` | Resolves (not rejects) with `success: false` and an `error` message in `output`. R reports an interrupt/user-break condition; Python reports `KeyboardInterrupt` (`ename: 'KeyboardInterrupt'`). |
 | Interrupting an idle kernel | Acknowledged (`true`) and otherwise a no-op. It does **not** affect the next execution. |
 
-If you gave the execution a `timeout` (default 30 s) and it fires first, `execute()` rejects with `Execution timed out after <n>ms (the kernel was interrupted)` — **the library interrupts the kernel for you**, so the code stops instead of running on unseen. Pass `interruptOnTimeout: false` to reject without interrupting; then the kernel keeps running your code (and everything after it, including `complete()` / `inspect()`, waits behind it) until you call `interrupt()` yourself or `restart()`.
+If you gave the execution a `timeout` (default 30 s) and it fires first, `execute()` rejects with `Execution timed out after <n>ms (the kernel was interrupted)` — **the supervisor interrupts the kernel for you**, so the code stops instead of running on unseen. Pass `interruptOnTimeout: false` to reject without interrupting; then the kernel keeps running your code (and everything after it, including `complete()` / `inspect()`, waits behind it) until you call `interrupt()` yourself or `restart()`.
 
 ## How it works
 

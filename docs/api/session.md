@@ -21,9 +21,9 @@ const result = await session.execute('print("hi"); 1 + 1');
 
 ### `execute(code, options?): Promise<ExecutionResult>`
 
-Runs `code`. Calls are queued and sent to the kernel **one at a time** (a kernel runs one thing at a time anyway); each resolves when the kernel's `execute_reply` arrives. See [`ExecutionOptions` / `ExecutionResult`](types.md#execution). Notable options:
+Runs `code`. The supervisor queues the calls, together with those of the session's other clients, and sends them to the kernel **one at a time**; each resolves when it has ended and all its output has arrived. What is queued still runs when this process goes away (`detach()`). See [`ExecutionOptions` / `ExecutionResult`](types.md#execution). Notable options:
 
-- `timeout` — ms, default 30 000, `0` for none. When it fires, `execute()` rejects with `Execution timed out after <n>ms (the kernel was interrupted)` **and the kernel is interrupted** (so it does not keep running code nobody is waiting for, which would block everything queued behind it).
+- `timeout` — ms, default 30 000, `0` for none; it counts from when the kernel starts on the code. When it fires, `execute()` rejects with `Execution timed out after <n>ms (the kernel was interrupted)` **and the kernel is interrupted** (so it does not keep running code nobody is waiting for, which would block everything queued behind it).
 - `interruptOnTimeout: false` — on a timeout, only reject: leave the kernel running (the message then ends after `ms`, without the parenthesis). The default is `true`.
 - `allowStdin: true` — let `input()` / `readline()` ask for input; see [Interactive input](../guides/interactive-input.md).
 - `stopOnError: true` — if this execution fails, every `execute()` still **queued behind it** is skipped: it resolves with `success: false`, `aborted: true`, `status: 'aborted'`, empty `output`, and never reaches the kernel. Without it a failure does not affect the queue.
@@ -31,6 +31,18 @@ Runs `code`. Calls are queued and sent to the kernel **one at a time** (a kernel
 - `silent`, `storeHistory` — passed through to the kernel (`silent` suppresses `execute_input`, the execution count and history).
 
 `ExecutionResult.output` holds every iopub message the execution produced (`stream`, `execute_result`, `display_data`, `update_display_data`, `clear_output`, `error`), in arrival order. It does **not** contain `status` messages.
+
+### `submit(code, options?): Promise<Job>`
+
+Has the supervisor run `code` with nobody waiting for it: in the same queue, with the options of `execute()`, but no timeout unless you give one. It goes on when this process ends.
+
+```typescript
+const job = await session.submit('fit <- slow_model(data)', { id: 'fit' });   // `id`: yours, or a random one
+// now, or in another process that attached to the session
+const { status, output, error } = await session.job('fit').wait();            // { timeout } to look in between
+```
+
+`job.status()` answers at once, `job.wait()` when it has ended (it does not reject when the code failed: see `status`), and `job.cancel()` takes it out of the queue or interrupts it. `session.jobs()` lists them. `output` is as in a notebook file, not `JupyterMessage`s. The session keeps its 200 newest jobs that have ended; a job ends with its session. See [`JobResult`](types.md#jobresult).
 
 ### `interrupt(options?: { timeout?: number }): Promise<boolean>`
 
@@ -60,7 +72,7 @@ Each is a real Jupyter request answered by the kernel; each rejects on an `error
 
 `waitForCell: false` (for as-you-type requests): when a cell is running and the answer would have to wait for it, resolve at once with nothing found and `metadata['jovian/busy'] = true` instead. `timeout` (ms, default 10 000) is how long to wait for the reply.
 
-`request()` is the generic form behind the methods above; it always sends the request to the session's own kernel (no helper). It accepts the request types in the [whitelist](../protocol.md#client--themisto); the reply type is derived by replacing `_request` with `_reply`. It is not for `execute_request`, `input_reply` or `shutdown_request`.
+`request()` is the generic form behind the methods above; it accepts the request types in the [whitelist](../protocol.md#client--themisto); the reply type is derived by replacing `_request` with `_reply`. It is not for `execute_request`, `input_reply` or `shutdown_request`.
 
 ## What only one kernel can do: `session.r`, `session.stata`
 
@@ -68,7 +80,7 @@ An R session (Elara) has `session.r`, an `RSession` with its packages, R's help 
 
 ## R packages (`session.r`)
 
-R sessions (Elara) only: answered by the kernel's own R code (`.jv.rpc.*` in `packages/hera/R/packages.R`, called through `rpc.R`, as Ark's `.ps.rpc.pkg_*`) -- except `installPackages()`, which goes through the session manager's installer (`manager.ensureRPackage()`, see [Installing R packages](../guides/environments.md)). A session loads no package of its own besides R's, so any package can be installed, updated or removed — unless the user's code has loaded it (on Windows a loaded package's DLL cannot be replaced). Repositories: `options.repos` first, then the session's own (`getOption("repos")`, CRAN's cloud mirror when unset); for `installPackages()`, then CRAN.
+R sessions (Elara) only: answered by the kernel's own R code (`.jv.rpc.*` in `packages/hera/R/packages.R`, called through `rpc.R`, as Ark's `.ps.rpc.pkg_*`), which the supervisor asks (`POST /sessions/:id/r/:method`) -- except `installPackages()`, which goes through the session manager's installer (`manager.ensureRPackage()`, see [Installing R packages](../guides/environments.md)). A session loads no package of its own besides R's, so any package can be installed, updated or removed — unless the user's code has loaded it (on Windows a loaded package's DLL cannot be replaced). Repositories: `options.repos` first, then the session's own (`getOption("repos")`, CRAN's cloud mirror when unset); for `installPackages()`, then CRAN.
 
 | Method | Description |
 |---|---|
@@ -156,7 +168,7 @@ Comms the **kernel** opens arrive as the session's `'comm'` event: `session.on('
 
 | Method | Description |
 |---|---|
-| `getHistory(): ExecutionHistoryEntry[]` | This session object's own transcript: `{ code, executionCount?, time, messages, truncated? }` per `execute()`, output included. In memory, capped at the latest **200** entries; within an entry the stream (stdout/stderr) text is bounded to the newest **~500 000 characters** (older stream messages are dropped and `truncated` is `true`; results, display data and errors are kept in full). Survives `restart()`, gone with the `Session` object. It is the live array — copy it if you need a snapshot. |
+| `getHistory(): ExecutionHistoryEntry[]` | The session's transcript, kept by the supervisor: `{ code, executionCount?, time, messages, truncated? }` per `execute()` of any client, output included. This is the `Session`'s copy of it, there at once; `attachSession()` fetches what ran before. Capped at the latest **200** entries; within an entry the stream (stdout/stderr) text is bounded to the newest **~500 000 bytes** (older stream messages are dropped and `truncated` is `true`; results, display data and errors are kept in full). Survives `restart()`, gone when the session is stopped. It is the live array — copy it if you need a snapshot. |
 | `queryKernelHistory(options?)` | What the *kernel* remembers running (inputs only; lost when the kernel restarts). See [History](../guides/history.md) for the difference. |
 
 ## Status

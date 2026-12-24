@@ -57,7 +57,7 @@ What you must already have on the machine:
 - **Execution** with streaming stdout/stderr, `execute_result`, rich `display_data` (R plots arrive as `image/png`), `update_display_data`, `clear_output`, and structured errors with tracebacks.
 - **Interactive input.** `input()` (Python) and `readline()` (R) round-trip over the Jupyter stdin channel; see [the input guide](docs/guides/interactive-input.md).
 - **Sessions that survive a reload.** With `persistent: true` the supervisor outlives your process; the next `SessionManager` finds it again (`listSessions()`, `attachSession()`), and it stops itself after an hour with no client. See [the API reference](docs/api/README.md#sessionmanager).
-- **A locked-down supervisor.** Its HTTP and WebSocket API accepts only requests carrying the token it gave its parent, and nothing from a web browser. See [Protocol](docs/protocol.md#access).
+- **A locked-down supervisor.** Its HTTP and WebSocket API accepts only requests carrying the token it gave its parent, and nothing from a web browser. [Opening it up](docs/guides/server.md) -- to browsers, other machines, Jupyter clients or JupyterHub, with a token, a password or the hub's login -- is something you turn on. See [Protocol](docs/protocol.md#access).
 - **Work that keeps going between cells.** Python threads and asyncio tasks keep running (and printing) after their cell, cells may use top-level `await`, and process pools work; R's `later` callbacks — httpuv, plumber, promises — run while the session is idle. Completion and inspection keep working while a cell runs: Python answers them itself, and for R a helper R process with the same packages attached does. See [the kernels page](docs/kernels.md).
 - **Real interrupt.** `session.interrupt()` breaks running R and Python code (a sleeping call, a busy loop), not just the queue; the kernel keeps running afterwards. See [interrupting](docs/guides/interrupting.md).
 - **Working directory.** `workingDirectory` is where the kernel process starts (`getwd()` / `os.getcwd()`); it survives restarts.
@@ -110,7 +110,10 @@ See [`tools/playground/README.md`](tools/playground/README.md).
 |---|---|
 | [Getting started](docs/getting-started.md) | Building from source → your first R and Python session. |
 | [Architecture](docs/architecture/overview.md) | Components, process and thread model, message flows. |
+| [Themisto as a server](docs/guides/server.md) | Browsers, other machines, the Jupyter Server API, JupyterHub: who gets in, and how to open it. |
 | [Protocol](docs/protocol.md) | Jupyter messages supported, Themisto's HTTP API and WebSocket frames. |
+| [Hosting Shiny apps](docs/guides/hosting.md) | Themisto serves a folder of apps to visitors: it starts, watches and stops them. |
+| [A wrapper in another language](docs/guides/writing-a-wrapper.md) | What a client library has to do, and what Themisto does for it; with a small one in Python. |
 | [API reference](docs/api/README.md) | `SessionManager`, `Session`, `Comm`, options and result types. |
 | Guides | [Interactive input](docs/guides/interactive-input.md) · [Interrupting](docs/guides/interrupting.md) · [Comms](docs/guides/comms.md) · [History](docs/guides/history.md) · [Session lifecycle](docs/guides/sessions-lifecycle.md) · [Jovian and Jupyter](docs/guides/jupyter.md) · [R, Python and Stata environments](docs/guides/environments.md) · [Playground](docs/guides/playground.md) |
 | [Kernels](docs/kernels.md) | How Elara, Carpo and Callisto work, and where they differ. |

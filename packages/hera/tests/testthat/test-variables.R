@@ -112,3 +112,10 @@ test_that("an attached data environment's tables are listed by name and read whe
   expect_identical(page$rowCount, 2L)
   expect_identical(page$rows, list(list("10"), list("20")))
 })
+
+test_that("text that is not valid UTF-8 is shown, byte by byte, not an error", {
+  bad <- rawToChar(as.raw(c(0x61, 0xff)))
+  expect_identical(jv(".jv.vars.format")(bad), "a<ff>")
+  expect_match(jv(".jv.vars.preview")(bad), "a<ff>", fixed = TRUE)
+  expect_match(jv(".jv.vars.preview")(factor(bad)), "a<ff>", fixed = TRUE)
+})

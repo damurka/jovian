@@ -43,6 +43,72 @@ export interface SessionManagerOptions {
      * attachSession(). Default: off -- sessions end with this process.
      */
     persistent?: boolean | PersistentOptions | undefined;
+    /** What each session's kernel may use, and each of its executions take. EngineOptions.limits can only ask for less. */
+    limits?: SessionLimits | undefined;
+    /**
+     * Keep up to this many kernels started ahead of the sessions to come, of the kinds this supervisor was asked for
+     * before: a session like an earlier one is then there at once (default 0). Each is a process with its memory.
+     */
+    warmKernels?: number | undefined;
+    /**
+     * Also keep what sessions run, and its output, in files in this folder, where savedHistories() finds it when the
+     * session is gone; removed `days` (default 30) after the last of it.
+     */
+    history?: { folder: string; days?: number | undefined } | undefined;
+    /**
+     * Shiny apps to serve to visitors: a folder of them, or a JSON file that says which there are
+     * (docs/guides/hosting.md). They are at `<httpBase>/apps/<name>/`.
+     */
+    apps?: string | undefined;
+}
+
+/** What a session may use. A limit that is left out is none. */
+export interface SessionLimits {
+    /** Memory of the kernel and what it starts, in MB. (Windows and Linux; macOS has no such limit.) */
+    memoryMb?: number | undefined;
+    /** How long one execution may run: it is then interrupted, and its kernel ended if that does not help. */
+    runningSeconds?: number | undefined;
+}
+
+/** Something a job put out, as in a notebook file (nbformat 4). */
+export type JobOutput =
+    | { output_type: 'stream'; name: 'stdout' | 'stderr'; text: string }
+    | { output_type: 'display_data' | 'execute_result'; data: Record<string, any>; metadata: Record<string, any>; execution_count?: number }
+    | { output_type: 'error'; ename: string; evalue: string; traceback: string[] };
+
+/** A job of Session.submit(), as Session.jobs() lists it. */
+export interface JobInfo {
+    id: string;
+    /** 'failed': the kernel ended, or was restarted; `error` says why. */
+    status: 'queued' | 'running' | 'ok' | 'error' | 'aborted' | 'cancelled' | 'timeout' | 'failed';
+    /** Milliseconds since 1970, as `started` and `ended`. */
+    created: number;
+    started?: number;
+    ended?: number;
+    executionCount?: number;
+    error?: string;
+    userExpressions?: Record<string, UserExpressionResult>;
+    /** It put out more than is kept: the oldest is gone. */
+    truncated?: boolean;
+}
+
+/** A job with its code and output. */
+export interface JobResult extends JobInfo {
+    code: string;
+    output: JobOutput[];
+}
+
+/** A session whose history is on disk (SessionManagerOptions.history). */
+export interface SavedHistory {
+    sessionId: string;
+    /** Milliseconds since 1970. */
+    lastUsed: number;
+    /** Whether the session is still there. */
+    running: boolean;
+    created: number;
+    kernelType: string;
+    kernelName: string;
+    workingDirectory: string;
 }
 
 export interface PersistentOptions {
@@ -126,6 +192,13 @@ export interface EngineOptions {
     arkPath?: string | undefined;
 
     /**
+     * The kernel by name, instead of the fields that describe it: an installed Jupyter kernel's folder name
+     * ("python3", "ir"), or 'jovian-r' / 'jovian-python' / 'jovian-stata' for Jovian's own. The supervisor finds
+     * it (its kernel.json included) and takes kernelType, kernelArgv ... from it.
+     */
+    kernelName?: string | undefined;
+
+    /**
      * Only used when kernelType is 'jupyter' -- any installed Jupyter kernel (IJava, .NET Interactive, IJulia,
      * ipykernel ...; see listJupyterKernels()), started the classic way: its kernel.json command, the executable
      * first (a full path), with "{connection_file}" where the connection file the supervisor writes goes.
@@ -149,6 +222,8 @@ export interface EngineOptions {
     workingDirectory?: string | undefined;
 
     queueSize?: number | undefined;
+    /** What this session may use; the SessionManager's own limits still hold. */
+    limits?: SessionLimits | undefined;
     enableLogging?: boolean | undefined;
     enableMetrics?: boolean | undefined;
     logger?: LoggerFunction | undefined;
@@ -217,11 +292,9 @@ export interface ExecutionResult {
  * One past execute() call's full record: the code that ran, its kernel-
  * reported execution count (if the reply included one -- a silent execution
  * never gets one), and every iopub message it produced (stream/
- * execute_result/display_data/error/status/...), in arrival order. Kept by
- * Session.getHistory() for the life of that Session object -- purely
- * in-memory, gone once the Session (or its owning process) does, same as
- * everything else client-side. See Session.getHistory()'s own doc comment
- * for why this exists and how it differs from queryKernelHistory().
+ * execute_result/display_data/error/status/...), in arrival order. See
+ * Session.getHistory() for how long it is kept and how it differs from
+ * queryKernelHistory().
  */
 export interface ExecutionHistoryEntry {
     code: string;

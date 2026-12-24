@@ -46,7 +46,11 @@ namespace adrastea
     void ClientHeartbeat::sendHeartbeatMessage()
     {
         zmq::message_t ping_msg("ping", 4);
-        m_heartbeat.send(ping_msg, zmq::send_flags::none);
+        if (m_heartbeat.send(ping_msg, zmq::send_flags::dontwait)) return;
+        // There is no connection to send on, and will be none: it is gone for good once it met something other than the
+        // kernel on that port. Waiting for one would keep the session from stopping.
+        m_heartbeat.connect(m_heartbeatEndPoint);
+        m_heartbeat.send(ping_msg, zmq::send_flags::dontwait);
     }
 
     bool ClientHeartbeat::waitForAnswer(long timeout)
@@ -75,11 +79,7 @@ namespace adrastea
 
             if (items[1].revents & ZMQ_POLLIN)
             {
-                // stop message
-                zmq::multipart_t wire_msg;
-                wire_msg.recv(m_controller);
-                wire_msg.send(m_controller);
-                m_requestStop = true;
+                answerStop();
             }
 
             return gotAnswer;
@@ -89,6 +89,22 @@ namespace adrastea
             std::cerr << e.what() << std::endl;
         }
         return false;
+    }
+
+    void ClientHeartbeat::answerStop()
+    {
+        zmq::multipart_t wire_msg;
+        wire_msg.recv(m_controller);
+        wire_msg.send(m_controller);
+        m_requestStop = true;
+    }
+
+    void ClientHeartbeat::pause(std::chrono::milliseconds time)
+    {
+        if (m_requestStop) return;
+        zmq::pollitem_t item = { m_controller, 0, ZMQ_POLLIN, 0 };
+        zmq::poll(&item, 1, time);
+        if (item.revents & ZMQ_POLLIN) answerStop();
     }
 
     HeartbeatStatus ClientHeartbeat::status() const
@@ -171,7 +187,15 @@ namespace adrastea
             {
                 std::cerr << "[Heartbeat Error]: "<< e.what() << std::endl;
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            try
+            {
+                pause(std::chrono::milliseconds(100));
+            }
+            catch (std::exception& e)
+            {
+                std::cerr << "[Heartbeat Error]: "<< e.what() << std::endl;
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
         }
     }
 }

@@ -1,12 +1,12 @@
 // What only an R session (Elara) can do, as `session.r`: its packages, R's help server, a Shiny app in it. Answered
-// by the kernel's own R code (hera's .jv.rpc.* in packages/hera/R, as Ark's .ps.rpc.*), through the session's RPC
-// (a user expression of a silent execution: no output, no execution count); installs by the session manager's
-// installer, in a packages session of its own.
+// by the kernel's own R code (hera's .jv.rpc.* in packages/hera/R, as Ark's .ps.rpc.*), which the supervisor asks
+// (an `ask` frame); installs by the session manager's installer, in a packages session of the
+// supervisor's.
+import { randomUUID } from 'crypto';
 import type {
-    ExecutionResult, RPackageCheck, RPackageInfo, RPackageInstallResult, RPackageOptions, RPackageSearchResult,
+    RPackageCheck, RPackageInfo, RPackageInstallResult, RPackageOptions, RPackageSearchResult,
     RPackageUpdate, ShinyAppHandle, ShinyAppOptions
 } from '../types/index.js';
-import { findFreePort, waitForPort } from '../utils/network.js';
 import { delimiter } from 'path';
 import type { Session } from './session-manager.js';
 
@@ -110,80 +110,27 @@ export class RSession {
     /**
      * Launches a Shiny app in this session's R process and resolves once it's actually accepting connections.
      * shiny::runApp() blocks the R session for as long as the app runs, so -- unlike execute() -- resolving here does
-     * not mean the app is done; that's what the returned `done` promise is for.
+     * not mean the app is done; that's what the returned `done` promise is for. The supervisor starts it: it finds
+     * a free port when none is given (another, should that be taken meanwhile), and waits for the app to listen.
      */
     async createShiny(options: ShinyAppOptions): Promise<ShinyAppHandle> {
-        await this.session.ready();
         const log = this.session.log;
-
-        const host = options.host ?? '127.0.0.1';
-        const launchBrowser = options.launchBrowser ?? false;
-        const readyTimeout = options.readyTimeout ?? 10000;
-        const appDir = rStringLiteral(options.appDir.replace(/\\/g, '/'));
-        const setEnvPrefix = buildSetEnvCode(options.env);
-
-        // Shiny has to be told its port, and binds it only once R gets to runApp(): another process can take a
-        // port found free here in between. When the app says so (httpuv's "Failed to create server"), and the
-        // port was this method's choice, another is tried.
-        for (let attempt = 1; ; attempt++) {
-            const port = options.port ?? await findFreePort(host);
-            const code = `${setEnvPrefix}shiny::runApp(${appDir}, port = ${port}, host = '${host}', launch.browser = ${launchBrowser ? 'TRUE' : 'FALSE'})`;
-            log.info('Starting Shiny app', { appDir: options.appDir, host, port, readyTimeout });
-
-            // timeout: 0 -- this call is expected to block indefinitely.
-            const done = this.session.execute(code, { timeout: 0 });
-            done.then(
-                (result) => log.info(`Shiny app at ${host}:${port} exited`, { success: result.success }),
-                (error) => log.error(`Shiny app at ${host}:${port} execution failed`, error)
-            );
-
-            const earlyExit = done.then((result) => {
-                const error = new Error(`Shiny app exited before it started listening (status: ${result.success ? 'ok' : 'error'})`);
-                (error as Error & { portTaken?: boolean }).portTaken = portWasTaken(result);
-                throw error;
-            });
-            earlyExit.catch(() => { });
-
-            try {
-                await Promise.race([waitForPort(host, port, readyTimeout), earlyExit]);
-            } catch (error) {
-                if ((error as { portTaken?: boolean }).portTaken && options.port === undefined && attempt < 3) {
-                    log.warn(`Shiny app could not bind ${host}:${port} (taken since it was found free): trying another port`);
-                    continue;
-                }
-                log.error(`Shiny app at ${host}:${port} failed to start`, error);
-                throw error;
-            }
-
-            log.info(`Shiny app listening at http://${host}:${port}`);
-            return { host, port, url: `http://${host}:${port}`, done };
+        const { appDir, host, port, launchBrowser, readyTimeout, env } = options;
+        // the app is an execution like any other, whose end is told under this id
+        const id = randomUUID();
+        const done = this.session.expectRun(id);
+        done.then(
+            (result) => log.info('Shiny app exited', { appDir, success: result.success }),
+            (error) => log.error('Shiny app execution failed', error)
+        );
+        try {
+            const listening = await this.session.ask<Omit<ShinyAppHandle, 'done'>>('shiny', { appDir, host, port, launchBrowser, readyTimeout, env }, undefined, id);
+            log.info(`Shiny app listening at ${listening.url}`);
+            return { ...listening, done };
+        } catch (error) {
+            this.session.forgetRun(id);
+            log.error('Shiny app failed to start', error);
+            throw error;
         }
     }
-}
-
-// Whether a Shiny app's execution ended because its port was taken: httpuv's error, or R's for a socket.
-function portWasTaken(result: ExecutionResult): boolean {
-    const texts = [result.error?.message ?? ''];
-    for (const message of result.output) {
-        const content = message.content as { text?: string; evalue?: string } | undefined;
-        if (content?.text) texts.push(content.text);
-        if (content?.evalue) texts.push(content.evalue);
-    }
-    return /Failed to create server|address already in use|EADDRINUSE/i.test(texts.join('\n'));
-}
-
-function rStringLiteral(value: string): string {
-    return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
-}
-
-function buildSetEnvCode(env: Record<string, string> | undefined): string {
-    if (!env || Object.keys(env).length === 0) {
-        return '';
-    }
-
-    const args = Object.entries(env)
-        .map(([key, value]) => `${rStringLiteral(key)} = ${rStringLiteral(value)}`)
-        .join(', ');
-
-    return `Sys.setenv(${args}); `;
 }

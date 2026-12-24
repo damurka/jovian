@@ -246,8 +246,7 @@ namespace adrastea
             }
             else
             {
-                const char* buf = content.data<const char>();
-                j = json::parse(buf, buf + content.size(), nullptr, false);
+                j = parseJson({ content.data<const char>(), content.size() }, false);
                 if (j.is_discarded() || !j.is_object())
                 {
                     refused = "not a JSON object";

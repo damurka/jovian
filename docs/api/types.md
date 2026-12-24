@@ -19,7 +19,8 @@ Passed to `SessionManager.createSession()`; also `Partial<EngineOptions>` to `Se
 | `stataHome` | string | discovered | Stata directory (the one holding Stata's executable and, for Stata 17+, its shared library). When omitted it is found from `$STATA_HOME`, then the newest Stata in the standard location for the platform (see [Environments](../guides/environments.md#stata)). |
 | `stataEdition` | `'mp'` \| `'se'` \| `'be'` | first installed | Which edition to load when `stataHome` has more than one. |
 | `workingDirectory` | string | supervisor's cwd | Directory the kernel process starts in (`getwd()` / `os.getcwd()`); relative paths resolve against it. Must exist, or `createSession()` rejects with `workingDirectory does not exist or is not a directory: <path>`. Kept across `restart()`. |
-| `queueSize` | number | 100 | Max queued `execute()` calls. |
+| `queueSize` | number | 100 | Max queued `execute()` calls, of all the session's clients together. |
+| `limits` | `{ memoryMb?, runningSeconds? }` | What this session may use, at most the manager's own ([Limits](../guides/server.md#limits)). Afterwards `session.options.limits` has what holds. |
 | `enableLogging` | boolean | false | Log the first 100 characters of every raw message frame. |
 | `enableMetrics` | boolean | false | Print a messages/second line per message. |
 | `logger` | `(level, message, data?) => void` | console | Receives the library's logs (`trace` … `error`). |
@@ -30,7 +31,7 @@ Passed to `SessionManager.createSession()`; also `Partial<EngineOptions>` to `Se
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `timeout` | number (ms) | 30 000 | `0` = none. Cleared while the kernel waits for input. When it fires the call rejects and, unless `interruptOnTimeout` is `false`, the kernel is interrupted too. |
+| `timeout` | number (ms) | 30 000 | `0` = none. Counts from when the kernel starts on the code. Cleared while the kernel waits for input. When it fires the call rejects and, unless `interruptOnTimeout` is `false`, the kernel is interrupted too. |
 | `interruptOnTimeout` | boolean | true | On a timeout, also send the kernel an interrupt (the rejection message then ends `(the kernel was interrupted)`). Set `false` to leave it running. |
 | `allowStdin` | boolean | false | Permit `input()` / `readline()`. |
 | `stopOnError` | boolean | false | On failure, skip everything queued behind this call (they resolve `aborted`). Also forwarded to the kernel as `stop_on_error`. |
@@ -56,9 +57,13 @@ type UserExpressionResult =
     | { status: 'error'; ename: string; evalue: string; traceback: string[] };
 ```
 
+### `JobResult`
+
+What `Job.status()` and `Job.wait()` resolve with: `{ id, status, created, started?, ended?, code, output, executionCount?, error?, userExpressions?, truncated? }`, the times in milliseconds since 1970. `status` is `'queued'`, `'running'`, or how it ended: `'ok'`, `'error'`, `'aborted'` (skipped: `stopOnError`), `'cancelled'`, `'timeout'`, `'failed'` (the kernel ended or was restarted). `output` is `JobOutput[]`, nbformat 4's outputs. `JobInfo`, which `Session.jobs()` lists, has neither `code` nor `output`.
+
 ### `ExecutionHistoryEntry`
 
-`{ code: string; executionCount?: number; time: number; messages: JupyterMessage[]; truncated?: boolean }` — one entry of `Session.getHistory()`. `truncated` is `true` when the execution printed so much that the oldest stream (stdout/stderr) messages were dropped: an entry keeps the newest ~500 000 characters of stream text and everything else in full.
+`{ code: string; executionCount?: number; time: number; messages: JupyterMessage[]; truncated?: boolean }` — one entry of `Session.getHistory()`. `truncated` is `true` when the execution printed so much that the oldest stream (stdout/stderr) messages were dropped: an entry keeps the newest ~500 000 bytes of stream messages and everything else in full.
 
 ### `ShinyAppOptions` / `ShinyAppHandle`
 

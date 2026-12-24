@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert';
-import { buildSessionOptionsBody, SupervisorClient } from '../../../dist/lib/session/supervisor-client.js';
+import { isAbsolute } from 'node:path';
+import { buildSessionOptionsBody, supervisorArgs, SupervisorClient } from '../../../dist/lib/session/supervisor-client.js';
 import { Logger } from '../../../dist/lib/utils/logger.js';
 
 // Covers exactly the request-body shape POST /sessions and .../restart send
@@ -109,4 +110,12 @@ test('describeKernelExit', async (t) => {
         const client = withOutput([{ text: '[elara] FATAL: bad allocation', ageMs: 100 }], { forwardKernelOutput: true });
         assert.strictEqual(client.describeKernelExit(exit), exit);
     });
+});
+
+test('supervisorArgs: only what was asked for', () => {
+    assert.deepStrictEqual(supervisorArgs({ busyHelper: false }), []);
+    assert.deepStrictEqual(supervisorArgs({ limits: { memoryMb: 500 }, warmKernels: 2 }), ['--max-memory-mb', '500', '--warm-kernels', '2']);
+    const [name, folder, days, count] = supervisorArgs({ history: { folder: 'here', days: 3 } });
+    assert.deepStrictEqual([name, days, count], ['--history-dir', '--history-days', '3']);
+    assert.ok(isAbsolute(folder));
 });

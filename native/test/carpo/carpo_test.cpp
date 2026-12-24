@@ -276,7 +276,8 @@ TEST(CarpoTest, VenvPathActivatesTheVenvsSitePackagesDirectory)
 #else
     std::string pythonExe = std::string(CARPO_TEST_PYTHON_HOME) + "/bin/python3";
 #endif
-    std::string createVenvCmd = "\"" + pythonExe + "\" -m venv \"" + venvDir.string() + "\"";
+    // --without-pip: only site-packages is needed, and Debian/Ubuntu keep pip's part (ensurepip) in a package of its own.
+    std::string createVenvCmd = "\"" + pythonExe + "\" -m venv --without-pip \"" + venvDir.string() + "\"";
 #ifdef _WIN32
     // cmd.exe's own quoting gotcha: when a command STARTS with a quoted
     // path, it needs an extra outer pair of quotes around the whole thing

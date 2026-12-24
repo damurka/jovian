@@ -1,12 +1,23 @@
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
+#ifndef _WIN32
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <unistd.h>
+#endif
+
 #include "adrastea/json.hpp"
 #include "adrastea/interpreter.hpp"
+#include "../../transport/common/signals.hpp"
 
 namespace adrastea
 {
@@ -63,6 +74,75 @@ namespace adrastea
         return *interp;
     }
 
+    namespace
+    {
+        // Whether this is a forked child: set in it by fork() itself (pthread_atfork). Always false on Windows.
+        bool g_forked = false;
+
+#ifndef _WIN32
+        int g_childPipe[2] = { -1, -1 };
+
+        // A record of the pipe: which stream ('o' stdout, 'e' stderr; 'q' ends the reader), the text's size in two
+        // bytes, and the text. Written in one go, and small enough (PIPE_BUF is at least 512) that the records of
+        // several children never mix.
+        constexpr std::size_t kChildRecord = 512;
+        constexpr std::size_t kChildHeader = 3;
+
+        bool writeChildRecord(char stream, const char* text, std::size_t size)
+        {
+            char record[kChildRecord];
+            const auto length = static_cast<std::uint16_t>(size);
+            record[0] = stream;
+            std::memcpy(record + 1, &length, sizeof length);
+            if (size) std::memcpy(record + kChildHeader, text, size);
+            for (;;)
+            {
+                if (::write(g_childPipe[1], record, kChildHeader + size) >= 0) return true;
+                if (errno == EAGAIN)
+                {
+                    pollfd room{ g_childPipe[1], POLLOUT, 0 };
+                    ::poll(&room, 1, 1000);
+                }
+                else if (errno != EINTR)
+                {
+                    return false;
+                }
+            }
+        }
+
+        void writeAsChild(const std::string& name, const std::string& text)
+        {
+            constexpr std::size_t kMost = kChildRecord - kChildHeader;
+            const auto continues = [&](std::size_t at) { return (static_cast<unsigned char>(text[at]) & 0xC0) == 0x80; };
+            for (std::size_t at = 0; at < text.size();)
+            {
+                std::size_t size = std::min(kMost, text.size() - at);
+                if (at + size < text.size())
+                {
+                    // not in the middle of a character: another child's text may come between
+                    std::size_t whole = size;
+                    while (whole > size - 4 && continues(at + whole)) --whole;
+                    if (!continues(at + whole)) size = whole;
+                }
+                if (!writeChildRecord(name == "stderr" ? 'e' : 'o', text.data() + at, size)) return;
+                at += size;
+            }
+        }
+#endif
+    }
+
+    bool isForkedChild() noexcept
+    {
+        return g_forked;
+    }
+
+    void endIfForked()
+    {
+#ifndef _WIN32
+        if (g_forked) ::_exit(0);
+#endif
+    }
+
     Interpreter::Interpreter()
         : m_executionCount(0)
     {
@@ -79,10 +159,76 @@ namespace adrastea
         {
             m_streamFlusher.join();
         }
+#ifndef _WIN32
+        if (m_childReader.joinable())
+        {
+            writeChildRecord('q', nullptr, 0);
+            m_childReader.join();
+        }
+#endif
+    }
+
+    void Interpreter::listenToChildren()
+    {
+#ifndef _WIN32
+        if (m_childReader.joinable() || g_childPipe[0] >= 0 || ::pipe(g_childPipe) != 0) return;
+        for (int end : g_childPipe)
+        {
+            ::fcntl(end, F_SETFD, FD_CLOEXEC);
+            ::fcntl(end, F_SETFL, O_NONBLOCK);
+        }
+        ::pthread_atfork(nullptr, nullptr, []
+        {
+            g_forked = true;
+            // (so that a child outliving this process is told, rather than waiting for ever for room in the pipe)
+            if (g_childPipe[0] >= 0) ::close(g_childPipe[0]);
+            g_childPipe[0] = -1;
+        });
+        SignalsLater signals;
+        m_childReader = std::thread([this]
+        {
+            for (;;)
+            {
+                pollfd text{ g_childPipe[0], POLLIN, 0 };
+                if (::poll(&text, 1, -1) < 0 && errno != EINTR) return;
+                std::lock_guard<std::mutex> lock(m_streamMutex);
+                if (m_streamQuit) return;
+                readChildrenLocked();
+            }
+        });
+#endif
+    }
+
+    // What the children have written so far, without waiting for more. Also called when a cell ends, so that the text
+    // of children it has waited for comes before its reply.
+    void Interpreter::readChildrenLocked()
+    {
+#ifndef _WIN32
+        if (g_childPipe[0] < 0) return;
+        char buffer[65536];
+        // (a bounded number of times: children that never stop printing must not keep a cell from ending)
+        for (int round = 0; round < 16; ++round)
+        {
+            const ssize_t got = ::read(g_childPipe[0], buffer, sizeof buffer);
+            if (got <= 0) break;
+            m_childText.append(buffer, static_cast<std::size_t>(got));
+            std::size_t at = 0;
+            while (m_childText.size() - at >= kChildHeader)
+            {
+                std::uint16_t size = 0;
+                std::memcpy(&size, m_childText.data() + at + 1, sizeof size);
+                if (m_childText.size() - at < kChildHeader + size) break;
+                if (size) publishStreamLocked(m_childText[at] == 'e' ? "stderr" : "stdout", m_childText.substr(at + kChildHeader, size));
+                at += kChildHeader + size;
+            }
+            m_childText.erase(0, at);
+        }
+#endif
     }
 
     void Interpreter::configure()
     {
+        listenToChildren();
         configureImpl();
     }
 
@@ -104,6 +250,7 @@ namespace adrastea
 
         auto callback_impl = [this, execution_count, callback = std::move(callback)](json reply)
             {
+                endIfForked();
                 flushStreams();
                 reply["execution_count"] = execution_count;
                 callback(std::move(reply));
@@ -194,7 +341,16 @@ namespace adrastea
 
     void Interpreter::registerPublisher(const publisher_type& publisher)
     {
-        m_publisher = publisher;
+        if (!publisher)
+        {
+            m_publisher = nullptr;
+            return;
+        }
+        // (a forked child publishes nothing: see listenToChildren())
+        m_publisher = [publisher](auto&&... args)
+        {
+            if (!g_forked) publisher(std::forward<decltype(args)>(args)...);
+        };
     }
 
     namespace
@@ -230,9 +386,26 @@ namespace adrastea
             return;
         }
 
-        std::unique_lock<std::mutex> lock(m_streamMutex);
+#ifndef _WIN32
+        if (g_forked)
+        {
+            writeAsChild(name, text);
+            return;
+        }
+#endif
+        std::lock_guard<std::mutex> lock(m_streamMutex);
+        publishStreamLocked(name, text);
+    }
+
+    void Interpreter::publishStreamLocked(const std::string& name, const std::string& text)
+    {
+        if (!m_publisher)
+        {
+            return;
+        }
         if (!m_streamFlusher.joinable())
         {
+            SignalsLater signals;
             m_streamFlusher = std::thread(&Interpreter::streamFlusherLoop, this);
         }
 
@@ -271,7 +444,9 @@ namespace adrastea
 
     void Interpreter::flushStreams()
     {
+        if (g_forked) return; // (the text waiting is the parent's, and the lock may be held by a thread left there)
         std::lock_guard<std::mutex> lock(m_streamMutex);
+        readChildrenLocked();
         flushStreamsLocked();
     }
 
@@ -516,6 +691,7 @@ namespace adrastea
 
     void Interpreter::setRequestContext(RequestContext context)
     {
+        std::lock_guard<std::mutex> lock(m_streamMutex); // (publishStream() reads it, from any thread)
         m_requestContext = std::move(context);
     }
 

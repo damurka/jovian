@@ -30,6 +30,10 @@ namespace adrastea
         void start();
         // Whether the kernel has confirmed this client's output subscription (iopub_welcome) within `timeout`
         bool waitForIopubWelcome(std::chrono::milliseconds timeout);
+
+        // Waits until the kernel can ask this client for input. A kernel that asks before that (R's readline(), Python's
+        // input()) is not told that nobody heard it, and waits forever. False when `giveUp` says so, or in the end.
+        bool waitForStdin(std::chrono::milliseconds timeout, const std::function<bool()>& giveUp);
         void stopChannels();
 
         void sendOnShell(Message msg);
@@ -41,6 +45,8 @@ namespace adrastea
         std::optional<Message> receiveOnControl(bool blocking = true);
         std::optional<Message> receiveOnStdin(bool blocking = true);
 
+        // Before start(): of printed text that comes in larger pieces than this only the beginning and the end are kept (0: all)
+        void shortenStreams(std::size_t mostBytes);
         std::size_t iopubQueueSize() const;
         std::optional<PubMessage> popIopubMessage();
 
@@ -69,7 +75,7 @@ namespace adrastea
     ADRASTEA_API
     std::unique_ptr<ClientZmq> makeClientZmq(Context& context,
             const KernelConfiguration& config,
-            json::error_handler_t eh = json::error_handler_t::strict);
+            json::error_handler_t eh = json::error_handler_t::replace);
 }
 
 #endif

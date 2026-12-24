@@ -57,7 +57,9 @@ namespace adrastea
 
         std::string m_iopubEndPoint;
 
-        std::queue<PubMessage> m_messageQueue;
+        // Each with its size
+        std::queue<std::pair<PubMessage, std::size_t>> m_messageQueue;
+        std::size_t m_queuedBytes = 0;
         mutable std::mutex m_queueMutex;
 
         ClientZmqImpl* p_clientImpl;
