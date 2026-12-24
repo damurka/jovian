@@ -85,6 +85,7 @@ namespace adrastea
 
         Message deserialize(zmq::multipart_t& wire_msg) const;
         PubMessage deserializeIopub(zmq::multipart_t& wire_msg) const;
+        void shortenStreams(std::size_t mostBytes) { m_mostStreamBytes = mostBytes; }
 
     private:
 
@@ -114,6 +115,7 @@ namespace adrastea
         ClientMessenger p_messenger;
 
         json::error_handler_t m_errorHandler;
+        std::size_t m_mostStreamBytes = 0;
 
         listener m_shellListener;
         listener m_controlListener;

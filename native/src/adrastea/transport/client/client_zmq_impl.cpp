@@ -314,7 +314,7 @@ namespace adrastea
 
     PubMessage ClientZmqImpl::deserializeIopub(zmq::multipart_t& wire_msg) const
     {
-        return ZmqSerializer::deserializeIopub(wire_msg, *p_auth, true);
+        return ZmqSerializer::deserializeIopub(wire_msg, *p_auth, true, m_mostStreamBytes);
     }
 
 }

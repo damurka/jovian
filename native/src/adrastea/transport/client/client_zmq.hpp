@@ -45,6 +45,8 @@ namespace adrastea
         std::optional<Message> receiveOnControl(bool blocking = true);
         std::optional<Message> receiveOnStdin(bool blocking = true);
 
+        // Before start(): of printed text that comes in larger pieces than this only the beginning and the end are kept (0: all)
+        void shortenStreams(std::size_t mostBytes);
         std::size_t iopubQueueSize() const;
         std::optional<PubMessage> popIopubMessage();
 

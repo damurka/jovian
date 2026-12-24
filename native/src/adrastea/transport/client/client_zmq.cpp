@@ -57,6 +57,11 @@ namespace adrastea
         return p_clientImpl->receiveOnStdin(blocking);
     }
 
+    void ClientZmq::shortenStreams(std::size_t mostBytes)
+    {
+        p_clientImpl->shortenStreams(mostBytes);
+    }
+
     std::size_t ClientZmq::iopubQueueSize() const
     {
         return p_clientImpl->iopubQueueSize();

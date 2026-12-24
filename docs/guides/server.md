@@ -109,7 +109,7 @@ Shiny apps have the memory limit too, but they may run for as long as they like 
 
 Without being asked, Themisto also holds back what would bring it down:
 
-- A kernel that prints faster than its clients can be told waits for them, instead of filling the memory.
+- A kernel of Jovian's own that prints faster than its clients can be told waits for them, instead of filling the memory. Other kernels, such as ipykernel, don't wait, and may send hundreds of megabytes as one message: of printed text in one piece larger than 32 MB, the first and the last 16 MB are passed on, with a line between them that says what was left out.
 - A session needs about 25 open files. On Linux and macOS, Themisto raises its own limit as far as it may; when there are still too few (`ulimit -n`), one more session is refused and the others go on. So it is when a container allows too few processes.
 - JSON nested more than 500 deep, and addresses longer than 4,096 characters, are refused.
 

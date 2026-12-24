@@ -27,6 +27,9 @@ namespace themisto
 {
     namespace
     {
+        // Of the text that a kernel not our own sends in one piece, so much is passed on (its beginning and its end)
+        constexpr std::size_t kMostForeignOutput = 32u << 20;
+
         // Unlike the addon (native/src/elara/bridge/engine.cpp's
         // setupEnvironment()), which can mutate PATH *after* the process
         // already started and still have it take effect (require()/dlopen
@@ -847,6 +850,9 @@ namespace themisto
                 listens = session->client->waitForStdin(std::chrono::seconds(30), ended);
                 if (listens || !ended())
                 {
+                    // Another project's kernel does not wait for us as ours do, and may send whatever was printed in a
+                    // fifth of a second as one message (ipykernel: hundreds of megabytes)
+                    if (options.kernelType == "jupyter" || options.kernelType == "ark") session->client->shortenStreams(kMostForeignOutput);
                     session->client->connect();
                     session->client->start();
                 }

@@ -37,6 +37,7 @@ Versions come from tags (`docs/releasing.md`); the newest is first.
 - **Themisto and its kernels withstand more.** Each of these used to end or block one of them:
   - JSON nested very deep, in a request or a file; an address of many thousand characters (some systems); a named pipe in the served folder.
   - Output faster than anyone reads it: it filled the memory. The kernel now waits.
+  - An installed kernel (ipykernel) that prints very fast sends all of it in one message, of hundreds of megabytes, and does not wait. Of text sent in one piece larger than 32 MB, the first and the last 16 MB are passed on, with a line between them that says how much was left out.
   - More sessions than there may be open files or processes: one more is refused, and the others go on. Themisto also raises its own limit of open files.
   - R: text or variable names that are not valid UTF-8; `options(prompt = )` and `options(echo = FALSE)`; code that keeps asking for input where there is none, such as `menu()`; a `print()` of the user's own, which broke the list of variables; a native crash, after which R asked what to do for ever.
   - On Linux and macOS, `parallel::mclapply()` with output, `multiprocessing` and `os.fork()`: what children print is now part of the cell. A child that ended while the kernel was waiting for its next cell could end the kernel.
