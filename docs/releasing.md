@@ -60,8 +60,8 @@ node scripts/release-smoke.mjs --dir dist/release/tarballs --python
 | Package | Has |
 |---|---|
 | `@damurka/jovian` | The library and the docs. This is what people install |
-| `@damurka/jovian-win32-x64` | The programs, and the DLLs they need |
-| `@damurka/jovian-linux-x64`, `-linux-arm64`, `-darwin-x64`, `-darwin-arm64` | The programs |
+| `@damurka/jovian-win32-x64` | The programs, the DLLs they need, and the [notebook page](guides/notebook.md) |
+| `@damurka/jovian-linux-x64`, `-linux-arm64`, `-darwin-x64`, `-darwin-arm64` | The programs, and the notebook page |
 
 All have the same version. The first one asks npm for the others, and npm takes the one for the computer. The repository's own `package.json` is private and never published.
 

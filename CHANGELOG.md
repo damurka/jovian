@@ -5,6 +5,10 @@ Versions come from tags (`docs/releasing.md`); the newest is first.
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.3.0 (24 December 2026)
+
 - **The documentation is a site**, <https://damurka.github.io/jovian/>, with search and a reference of everything the package exports. "Getting started" begins with `npm install`, and "Troubleshooting" finds the fix for an error you paste.
 - **Several clients can share a kernel.** All see its output, and a reply goes to whoever asked. Output while nobody is connected is kept, up to 64 MB, for the next client. A restart or stop by one is told to the others: `Session` emits `'restarted'` or `'exit'`.
 - **Kernels by name:** `createSession({ kernelName: 'python3' })` starts any installed Jupyter kernel; the supervisor finds and reads its `kernel.json`. Elara is optional: the supervisor starts without it.
