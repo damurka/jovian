@@ -47,5 +47,3 @@ You can leave all of these alone.
 | `JOVIAN_KERNEL_OUTPUT` | Set it to show only what the kernels print. |
 | `ELARA_LOG_LEVEL` | How much the R kernel logs: `debug`, `info` (default), `warning` or `error`. `ADRASTEA_LOG=1` adds every Jupyter message. |
 | `ARK_PATH` | Where Ark is, for `kernelType: 'ark'`. |
-
-Next: [your first session](getting-started.md).

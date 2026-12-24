@@ -1,4 +1,4 @@
-# Getting started
+# Your first session
 
 In a few minutes you go from an empty folder to R and Python answering your own program.
 

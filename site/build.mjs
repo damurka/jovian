@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, posix } from 'node:path';
-import { createHandler } from './docly.mjs';
+import { createHandler } from '@damurka/docly';
 import { exportPages } from './exports.mjs';
 import { PAGES, TABS } from './nav.mjs';
 
@@ -79,16 +79,11 @@ function linked({ file, source }) {
         }
         return `${REPOSITORY}/${statSync(join(ROOT, to)).isDirectory() ? 'tree' : 'blob'}/main/${to}${anchor ? `#${anchor}` : ''}`;
     };
-    // Code is left as it is. (Docly shows the marks of code in a title)
+    // Code is left as it is. (Docly 0.4.2 shows the marks of code in a title)
     return source.replace(/^# .*$/m, (title) => title.replaceAll('`', '')).split(/(^```[\s\S]*?^```$)/m).map((part, i) => i % 2 ? part : part
-        // Docly 0.3.0 leaves out the code in the text of a link: there it is plain text
-        .replace(/\[([^\][]*`[^\][]*)\](?=\()/g, (_, text) => `[${text.replaceAll('`', '')}]`)
         .replace(/\]\(([^)\s]+)\)/g, (_, link) => `](${resolved(link)})`)
         .replace(/(<a [^>]*href=")([^"]+)"/g, (_, before, link) => `${before}${resolved(link).replace(ORIGIN, '')}"`)).join('');
 }
-
-/** GitHub's `> [!TIP]`, as Docly's box. */
-const callouts = (source) => source.replace(/^> \[!(\w+)\]\n((?:>.*(?:\n|$))+)/gm, (_, kind, text) => `<div class="callout callout-${kind.toLowerCase()}">\n\n${text.replace(/^> ?/gm, '')}\n</div>\n`);
 
 /** The HTML of a page as Markdown, for llms.txt, the search and the .md of each page. */
 const plain = (source) => source.split(/(^```[\s\S]*?^```$)/m).map((part, i) => i % 2 ? part : part
@@ -115,18 +110,17 @@ const handlerOf = (textOf) => createHandler({
     logoUrl: `${BASE}/icon.svg`,
     // Only a page of this repository has HTML in it
     allowHtml: true,
-    // (0.3.0 leaves out what `headScripts` gives it)
-    customCss: `@import url("${themeUrl}");`,
+    headScripts: `<link rel="stylesheet" href="${themeUrl}">`,
     // (Docly's menu for an API that there is none of here)
     strings: { en: { menuApi: 'More' } },
     // (from here, not from elsewhere)
     mermaidUrl: `${BASE}/mermaid.min.js`,
-    headerLinks: [{ text: 'npm', url: 'https://www.npmjs.com/package/@damurka/jovian' }, { text: 'GitHub', url: REPOSITORY }]
+    headerLinks: [{ text: 'Jovian on npm', url: 'https://www.npmjs.com/package/@damurka/jovian', icon: 'npm' }, { text: 'Jovian on GitHub', url: REPOSITORY, icon: 'github' }]
 });
 
 // ---- To files ----
 
-const [handler, plainHandler] = [handlerOf(callouts), handlerOf(plain)];
+const [handler, plainHandler] = [handlerOf((source) => source), handlerOf(plain)];
 
 async function get(path, status = 200) {
     const response = await (/\.(md|txt|json)$/.test(path) ? plainHandler : handler)(new Request(`${ORIGIN}${BASE}/${path}`, { headers: { accept: 'text/html' } }));
@@ -138,40 +132,17 @@ function write(file, body) {
     writeFileSync(join(OUT, file), body);
 }
 
-// The header's links, which Docly has only words for
-const ICONS = {
-    npm: 'M0 0v16h16V0H0zm13 13h-2V5H8v8H3V3h10v10z',
-    GitHub: 'M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.7 7.7 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z'
-};
-const withIcons = (body) => body.replace(/(<a class="header-link"[^>]*)>(npm|GitHub)<\/a>/g, (_, link, name) => `${link} aria-label="Jovian on ${name}" title="${name}"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="${ICONS[name]}"/></svg></a>`);
-
-/** On a phone the switch of the theme is in the menu, where there is room for it. */
-const THEME_ITEM = '<button class="menu-item theme-item" data-action="theme"><span class="to-dark">Dark mode</span><span class="to-light">Light mode</span></button>';
-const withTheme = (body) => body.replace(/(<div class="menu-pop">)(?=<a [^>]*href="[^"]*\/changelog")/, `$1${THEME_ITEM}`);
-
-/** Where Docly has no sidebar (the home page, 404), a narrow window has the changelog's: every page of the site. */
-const everyPage = /<nav class="sidebar"[\s\S]*?<\/nav>/.exec((await get('changelog')).toString())[0]
-    .replace('class="sidebar"', 'class="sidebar narrow-only"').replace(/<div class="nav-section static"><div class="nav-heading">Overview<[\s\S]*?<\/ul><\/div>/, '')
-    // (without its own mark, and the group of the changelog and an API that there is none of here)
-    .replace(/(<div class="nav-section static">(?:(?!<div class="nav-section)[\s\S])*)(?=<\/nav>$)/, '').replace(/class="nav-link active"/g, 'class="nav-link"');
-const withSidebar = (body) => body.includes('<nav class="sidebar') ? body : body.replace(/(?=<main )/, () => everyPage);
-
-const credited = (body, route) => withSidebar(withTheme(withIcons(body))).replace(/<li><a [^>]*><span class="label">API reference<\/span><\/a><\/li>/, '').replace(/<\/main>/, '<footer class="credit">Made with <a href="https://github.com/damurka/docly-js">Docly</a></footer></main>')
-    .replace(/<\/body>/, (end) => `${['menu.js', ...route === 'get-started/troubleshooting' ? ['find.js'] : []].map((name) => `<script src="${BASE}/${name}?v=${hashOf(name)}"></script>`).join('')}${end}`);
+/** (Docly's menu has a link to an API, also where there is none) */
+const finished = (body, route) => body.replace(/<li><a [^>]*><span class="label">API reference<\/span><\/a><\/li>/, '')
+    .replace(/(?=<\/body>)/, route === 'get-started/troubleshooting' ? `<script src="${BASE}/find.js?v=${hashOf('find.js')}"></script>` : '');
 
 rmSync(OUT, { recursive: true, force: true });
 const html = new Map();
 const assets = new Set();
-const inOrder = pages.filter(({ route }) => route !== 'index' && route !== 'changelog' && !(route in TABS));
 for (const { route } of pages) {
-    const at = inOrder.findIndex((page) => page.route === route);
-    const onward = [['Before this', inOrder[at - 1]], ['Next', inOrder[at + 1]]].filter(([, page]) => at >= 0 && page)
-        .map(([word, page]) => `<a href="${BASE}/${page.route}"><small>${word}</small>${escaped(nameOf(page))}</a>`);
     // Docly writes the names of the groups With Capitals
     const sentence = (name) => name[0] + name.slice(1).toLowerCase().replace('themisto', 'Themisto');
-    // In place of Docly's foot of the page: links to the changelog and llms.txt, which its menu has too
-    const body = credited((await get(route === 'index' ? '' : route)).toString(), route)
-        .replace(/<footer class="page-footer">[\s\S]*?<\/footer>/, onward.length ? `<nav class="onward" aria-label="Next pages">${onward.join('')}</nav>` : '')
+    const body = finished((await get(route === 'index' ? '' : route)).toString(), route)
         .replace(/(<div class="nav-heading">)([^<]+)/g, (_, tag, name) => tag + sentence(name))
         .replace(/(<nav class="breadcrumbs"[\s\S]*?<\/span>)([^<]+)(<\/nav>)/, (_, tag, name, end) => tag + sentence(name) + end);
     html.set(route === 'index' ? '' : route, body);
@@ -185,8 +156,7 @@ for (const file of ['search.json', 'llms.txt', 'llms-full.txt', 'sitemap.xml', '
 }
 const icon = readFileSync(join(import.meta.dirname, 'icon.svg'));
 write('icon.svg', icon);
-write('_assets/favicon.svg', icon);
-write('404.html', credited((await get('there-is-no-such-page', 404)).toString()));
+write('404.html', await get('there-is-no-such-page', 404));
 for (const picture of pictures) write(`images/${posix.basename(picture)}`, readFileSync(join(ROOT, picture)));
 write('.nojekyll', '');
 for (const [name, file] of [['mermaid.min.js', 'dist/mermaid.min.js'], ['mermaid-LICENSE.txt', 'LICENSE']]) write(name, readFileSync(join(import.meta.dirname, 'node_modules', 'mermaid', file)));

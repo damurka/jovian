@@ -6,7 +6,7 @@ export const PAGES = [
     ['index', 'site/home.md'],
 
     ['get-started/install', 'site/pages/install.md', 'What you need on each platform, and the settings you can leave alone.'],
-    ['get-started/first-session', 'site/pages/getting-started.md', 'From an empty folder to R and Python answering you, in a few minutes.', 'Your first session'],
+    ['get-started/first-session', 'site/pages/getting-started.md', 'From an empty folder to R and Python answering you, in a few minutes.'],
     ['get-started/environments', 'site/pages/guides/environments.md', 'Choose which installation a session uses.', 'R, Python and Stata'],
     ['get-started/packages', 'site/pages/guides/packages.md', 'Make sure the R and Python packages your app needs are there.'],
     ['get-started/notebook', 'site/pages/guides/notebook.md', 'Write and run notebooks in your browser. No code needed.'],
