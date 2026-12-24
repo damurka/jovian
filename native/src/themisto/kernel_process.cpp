@@ -1,4 +1,5 @@
 #include "kernel_process.hpp"
+#include "adrastea/system.hpp"
 
 #include <cctype>
 #include <cstdio>
@@ -77,6 +78,24 @@ namespace themisto
             const long most = sysconf(_SC_OPEN_MAX);
             const int end = most < 0 ? 65536 : static_cast<int>(std::min(most, 65536L));
             for (int fd = 3; fd < end; ++fd) fcntl(fd, F_SETFD, FD_CLOEXEC);
+        }
+
+        // What our kernels tell by that we are gone (adrastea::endWithSupervisor()): the end of a pipe they read from.
+        // The other end is only ours, and stays open for as long as we live. -1 when there is none to be had.
+        int parentPipe()
+        {
+            static const int reading = [] {
+                int ends[2];
+                if (pipe(ends) != 0) return -1;
+                for (int& end : ends)
+                {
+                    const int moved = fcntl(end, F_DUPFD_CLOEXEC, 10); // (never the number of a standard stream)
+                    close(end);
+                    end = moved;
+                }
+                return ends[1] < 0 ? -1 : ends[0];
+            }();
+            return reading;
         }
 #endif
 
@@ -790,6 +809,13 @@ namespace themisto
         }
         fcntl(execStatusFds[1], F_SETFD, FD_CLOEXEC);
 
+        // Only our own kernels know of the pipe. Others may know Jupyter's way (ipykernel does): they look now and then
+        // whether the process with this id is still their parent.
+        const bool own = m_options.explicitArgs.empty();
+        const int untilWeEnd = own ? parentPipe() : -1;
+        const std::string pipeNumber = std::to_string(untilWeEnd);
+        const std::string ourPid = std::to_string(getpid());
+
         pid_t pid = fork();
         if (pid < 0)
         {
@@ -818,6 +844,12 @@ namespace themisto
             }
 #endif
             closeOnExec();
+            if (untilWeEnd >= 0)
+            {
+                fcntl(untilWeEnd, F_SETFD, 0);
+                setenv(adrastea::kParentPipe, pipeNumber.c_str(), 1);
+            }
+            if (!own) setenv("JPY_PARENT_PID", ourPid.c_str(), 1);
             if (s_filesBefore.rlim_cur > 0) setrlimit(RLIMIT_NOFILE, &s_filesBefore);
             // Nobody types into a kernel's standard input; the programs that users' code starts would read ours.
             if (const int nothing = open("/dev/null", O_RDONLY); nothing > STDIN_FILENO)

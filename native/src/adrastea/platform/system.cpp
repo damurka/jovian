@@ -5,8 +5,13 @@
 #include "Windows.h"
 #include <algorithm>
 #else
+#include <cerrno>
+#include <csignal>
+#include <fcntl.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <system_error>
+#include <thread>
 #include <unistd.h>
 #endif
 #ifdef __APPLE__
@@ -180,5 +185,37 @@ namespace adrastea
         std::string bin_folder = path.substr(0, path.find_last_of(separator));
         std::string prefix = bin_folder.substr(0, bin_folder.find_last_of(separator)) + separator;
         return prefix;
+    }
+
+    void endWithSupervisor()
+    {
+#ifndef _WIN32
+        const char* given = std::getenv(kParentPipe);
+        if (!given) return;
+        const int pipe = std::atoi(given);
+        unsetenv(kParentPipe); // neither is for the programs this one starts
+        if (pipe <= STDERR_FILENO || fcntl(pipe, F_SETFD, FD_CLOEXEC) != 0) return;
+        // The thread takes no signals: they are for the kernel's own (an interrupt, a child that ended).
+        sigset_t all, before;
+        sigfillset(&all);
+        pthread_sigmask(SIG_SETMASK, &all, &before);
+        try
+        {
+            std::thread([pipe] {
+                char nothing = 0;
+                ssize_t got = 0;
+                do got = read(pipe, &nothing, 1);
+                while (got > 0 || (got < 0 && errno == EINTR));
+                if (got < 0) return; // no pipe: nothing is known
+                if (getpgrp() == getpid()) kill(0, SIGKILL); // us, and what we started
+                _exit(1);
+            }).detach();
+        }
+        catch (const std::system_error&)
+        {
+            // no thread to be had: as without a supervisor
+        }
+        pthread_sigmask(SIG_SETMASK, &before, nullptr);
+#endif
     }
 }

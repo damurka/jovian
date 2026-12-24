@@ -28,7 +28,7 @@ answers with all that came of it ([Protocol](../protocol.md#post-sessionsidexecu
 
 ## What to write
 
-1. **Start Themisto** and read its stdout up to the `supervisorReady` line: the ports and the token ([Protocol](../protocol.md#2-themistos-http-api)). Go on reading stdout and stderr, or send them somewhere: a full pipe stops the process. When done, `POST /shutdown`.
+1. **Start Themisto** and read its stdout up to the `supervisorReady` line: the ports and the token ([Protocol](../protocol.md#2-themistos-http-api)). Go on reading stdout and stderr, or send them somewhere: a full pipe stops the process. When done, `POST /shutdown`. Start it with `--end-with-stdin` and a pipe as its standard input that you never close, and it does not outlive your program, however that ends.
 2. **Create a session**: `POST /sessions`, with the token as `Authorization: Bearer <token>`. `{"kernelType":"r"}` is enough. The answer's `options` say what was found.
 3. **Connect**: `ws://127.0.0.1:<wsPort>/sessions/<id>/messages?token=<token>`. Send no `Origin` header; some WebSocket libraries do unless told not to. Split each message on newlines: every line is a frame.
 4. **Run code**: send `{"type":"execute","id":"…","code":"…","options":{…}}` with an id of your own that is unique. `message` frames whose `parent_msg_id` is that id are its output. The `executed` frame with that id is its end, and comes after all of its output. There is no need to watch for the kernel's `execute_reply` or `status`.

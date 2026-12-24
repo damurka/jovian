@@ -49,7 +49,8 @@ Versions come from tags (`docs/releasing.md`); the newest is first.
 - A kernel that ends while it starts is reported with what it said. A file that can't be written is answered with 403 or 507 and the reason, not always 500.
 - What `GET /history/:id` reads from disk has all of a cell as soon as the cell is reported as over.
 - `themisto` refuses options it does not know and numbers out of range; it used to ignore the first, and to crash or go on with the second.
-- **On Linux and macOS, stopping Themisto with a signal** (Ctrl+C, `kill`, systemd, Docker, JupyterHub) stops its kernels first, properly; they used to be left running. On Linux they also end when Themisto is killed, as they do on Windows.
+- **On Linux and macOS, stopping Themisto with a signal** (Ctrl+C, `kill`, systemd, Docker, JupyterHub) stops its kernels first, properly; they used to be left running. They also end when Themisto is killed, as they do on Windows.
+- **Nothing is left behind when the program that uses the library is killed** (Linux and macOS; it was so on Windows): the supervisor notices, and ends with its kernels, unless it is `persistent`. For programs in other languages: `themisto --end-with-stdin`.
 - **On Linux and macOS, kernels and installs no longer inherit the supervisor's sockets:** a connection it closed could stay open, its client waiting, for as long as a kernel started since was running.
 - The supervisor tries another port when the one it chose for its WebSockets is taken in the meantime; it used to fail to start.
 - On Linux and macOS, starting an R session no longer changes the supervisor's own `PATH`, which could crash it when another request read the environment at that moment.
