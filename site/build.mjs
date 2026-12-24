@@ -79,8 +79,8 @@ function linked({ file, source }) {
         }
         return `${REPOSITORY}/${statSync(join(ROOT, to)).isDirectory() ? 'tree' : 'blob'}/main/${to}${anchor ? `#${anchor}` : ''}`;
     };
-    // Code is left as it is. (Docly 0.4.2 shows the marks of code in a title)
-    return source.replace(/^# .*$/m, (title) => title.replaceAll('`', '')).split(/(^```[\s\S]*?^```$)/m).map((part, i) => i % 2 ? part : part
+    // Code is left as it is.
+    return source.split(/(^```[\s\S]*?^```$)/m).map((part, i) => i % 2 ? part : part
         .replace(/\]\(([^)\s]+)\)/g, (_, link) => `](${resolved(link)})`)
         .replace(/(<a [^>]*href=")([^"]+)"/g, (_, before, link) => `${before}${resolved(link).replace(ORIGIN, '')}"`)).join('');
 }
@@ -111,8 +111,6 @@ const handlerOf = (textOf) => createHandler({
     // Only a page of this repository has HTML in it
     allowHtml: true,
     headScripts: `<link rel="stylesheet" href="${themeUrl}">`,
-    // (Docly's menu for an API that there is none of here)
-    strings: { en: { menuApi: 'More' } },
     // (from here, not from elsewhere)
     mermaidUrl: `${BASE}/mermaid.min.js`,
     headerLinks: [{ text: 'Jovian on npm', url: 'https://www.npmjs.com/package/@damurka/jovian', icon: 'npm' }, { text: 'Jovian on GitHub', url: REPOSITORY, icon: 'github' }]
@@ -132,9 +130,8 @@ function write(file, body) {
     writeFileSync(join(OUT, file), body);
 }
 
-/** (Docly's menu has a link to an API, also where there is none) */
-const finished = (body, route) => body.replace(/<li><a [^>]*><span class="label">API reference<\/span><\/a><\/li>/, '')
-    .replace(/(?=<\/body>)/, route === 'get-started/troubleshooting' ? `<script src="${BASE}/find.js?v=${hashOf('find.js')}"></script>` : '');
+/** With the box that finds a problem, on the page of them. */
+const finished = (body, route) => body.replace(/(?=<\/body>)/, route === 'get-started/troubleshooting' ? `<script src="${BASE}/find.js?v=${hashOf('find.js')}"></script>` : '');
 
 rmSync(OUT, { recursive: true, force: true });
 const html = new Map();
