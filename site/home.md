@@ -6,7 +6,7 @@
 <p>Jovian runs the real thing from Node.js and Electron. Send code, and get back what it prints, plots and returns, as it happens.</p>
 <p class="actions"><a class="go" href="pages/getting-started.md">Run your first session</a> <code>npm install @damurka/jovian</code></p>
 </div>
-<img src="/jupiter.svg" width="640" height="560" alt="Jupiter with four of its moons: Elara runs R, Carpo runs Python, Callisto runs Stata, and Themisto looks after them.">
+<img src="/jupiter.svg" width="720" height="480" alt="Jupiter with four of its moons: Elara runs R, Carpo runs Python, Callisto runs Stata, and Themisto looks after them.">
 </div>
 
 ## Code goes in, results come out

@@ -38,6 +38,16 @@ body { font-size: 16px; }
 .toc-list { gap: 9px; }
 .header-link:not(.primary) { border-color: transparent; font-size: 14.5px; }
 @media (min-width: 800px) { .header-link:not(.primary) { display: inline-flex; } }
+/* The search stays in the middle, whatever is beside it */
+@media (min-width: 601px) {
+  .header.header-docs { display: grid; grid-template-columns: minmax(0, 1fr) clamp(170px, 30vw, 440px) minmax(0, 1fr); gap: 16px; }
+  .header-docs .header-left { width: auto; min-width: 0; }
+  .header-docs .theme-switch { margin-left: 8px; }
+  .header-docs .header-center { width: 100%; margin: 0; }
+  .header-docs .search-btn { width: 100%; }
+  .header-docs .search-btn span { display: block; }
+  .header-docs .header-right { justify-content: flex-end; }
+}
 @media (max-width: 600px) {
   .brand span { display: none; }
   .brand, .brand img, .theme-switch, .header-left { flex: none; }
@@ -105,7 +115,7 @@ body { font-size: 16px; }
 .hero h1 { margin: 0 0 20px; font-size: clamp(40px, 5.4vw, 68px); font-weight: 740; line-height: 1; letter-spacing: -.035em; }
 .hero p { max-width: 31em; margin: 0 0 28px; color: #cfc4d4; font-size: 20px; line-height: 1.5; }
 .hero div { padding: 72px 0; }
-.hero img { display: block; width: 100%; border: 0; border-radius: 0; }
+.hero img { display: block; width: 100%; height: auto; border: 0; border-radius: 0; }
 .hero .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 0; }
 .guide-body .hero .go { text-decoration: none; }
 .hero .go { padding: 12px 22px; border-radius: 10px; background: #f4a56c; color: #20130a; font-weight: 650; font-size: 18px; }
@@ -134,7 +144,7 @@ body { font-size: 16px; }
   .hero { grid-template-columns: 1fr; gap: 0; padding-bottom: 24px; }
   .hero div { padding: 48px 0 0; }
   .landing:has(.hero) .guide-body h2 { margin-top: 64px; font-size: 30px; }
-  .hero img { margin: -6% 0; }
+  .hero img { max-width: 620px; margin: 12px auto 0; }
   .shown, .facts { grid-template-columns: minmax(0, 1fr); }
   .facts { gap: 28px; }
   .shown figure { border: 0; border-top: 1px solid var(--border); }
