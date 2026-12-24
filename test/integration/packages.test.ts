@@ -34,7 +34,8 @@ test('R packages: installed once, updated when no session uses them, new session
     const library = temporaryFolder();
     const name = 'jovian.test.pkg';
     publish(repository, name, '1.0');
-    const repos = [pathToFileURL(repository).href];
+    // (R reads a file:// address as it is: the ~ of a Windows short name must stay one)
+    const repos = [pathToFileURL(repository).href.replaceAll('%7E', '~')];
     const lines: string[] = [];
     const phases: string[] = [];
     const options = {

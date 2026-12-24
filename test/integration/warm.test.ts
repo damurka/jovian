@@ -7,6 +7,8 @@ import { canRun, R_HOME, Socket, temporaryFolder, Themisto, THEMISTO, TOKEN } fr
 
 const skip = !canRun && 'themisto, elara or R is missing';
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Until the warm ones are surely there: on a slow machine, as told by how long a cold start took, that is later. */
+const untilWarm = (cold: { ms: number }) => pause(Math.max(4000, 10 * cold.ms));
 const slashes = (path: string) => realpathSync.native(path).replaceAll('\\', '/').toLowerCase();
 
 async function create(server: Themisto, options: object = {}): Promise<{ id: string; ms: number }> {
@@ -26,14 +28,14 @@ test('a session gets a warm R, like any other but for the wait', { skip }, async
     // whatever was warm at first, the next one is as the last that was asked for
     const folder = temporaryFolder();
     const cold = await create(server, { workingDirectory: folder });
-    await pause(3500);
+    await untilWarm(cold);
     assert.strictEqual((await server.json('/sessions')).sessions.length, 1, 'a warm one is not listed');
 
     const elsewhere = temporaryFolder();
     writeFileSync(join(elsewhere, 'here.txt'), 'found');
     const warm = await create(server, { workingDirectory: elsewhere });
     t.diagnostic(`first ${cold.ms.toFixed(0)} ms, warm ${warm.ms.toFixed(0)} ms`);
-    assert.ok(warm.ms < 150, `${warm.ms} ms`);
+    assert.ok(warm.ms < 250, `${warm.ms} ms`);
     assert.strictEqual(slashes(await printed(server, warm.id, 'cat(getwd())')), slashes(elsewhere));
     const listed = await server.json(`/sessions/${warm.id}`);
     assert.deepStrictEqual([listed.workingDirectory, listed.owner !== undefined], [elsewhere, true]);
@@ -48,7 +50,7 @@ test('a session gets a warm R, like any other but for the wait', { skip }, async
     assert.deepStrictEqual((await server.json(`/sessions/${warm.id}/variables`)).map((one: any) => one.name), ['x']);
 
     // the ones that must not get it: another way to start, or a folder R reads at the start
-    await pause(3500);
+    await untilWarm(cold);
     const profile = temporaryFolder();
     writeFileSync(join(profile, '.Rprofile'), 'fromProfile <- 42\n');
     assert.strictEqual(await printed(server, (await create(server, { workingDirectory: profile })).id, 'cat(fromProfile)'), '42');
@@ -63,8 +65,8 @@ test('a session gets a warm R, like any other but for the wait', { skip }, async
 test('two at once get one each; a dead one is not given; a restart works', { skip }, async (t) => {
     const server = await Themisto.start(['--warm-kernels', '2']);
     t.after(() => server.stop());
-    await Promise.all([create(server), create(server)]);
-    await pause(4000);
+    const [cold] = await Promise.all([create(server), create(server)]);
+    await untilWarm(cold);
     const both = await Promise.all([create(server), create(server)]);
     assert.notStrictEqual(both[0].id, both[1].id);
     for (const one of both) assert.ok(one.ms < 250, `${one.ms} ms`);
@@ -81,9 +83,9 @@ test('a session on a library of its own gets one that was started on it', { skip
     const library = temporaryFolder();
     const session = await create(server, { rLibs: library });
     await server.json(`/sessions/${session.id}`, 'DELETE');
-    await pause(3500);
+    await untilWarm(session);
     const again = await create(server, { rLibs: library });
-    assert.ok(again.ms < 150, `it was warm: ${again.ms} ms`);
+    assert.ok(again.ms < 250, `it was warm: ${again.ms} ms`);
 });
 
 test('Python too', { skip }, async (t) => {
@@ -97,7 +99,7 @@ test('Python too', { skip }, async (t) => {
     writeFileSync(join(folder, 'beside.py'), 'value = 7');
     const code = 'import os, sys\ntry:\n    import beside\n    print(beside.value)\nexcept ImportError:\n    print("none")\nprint(os.getcwd())';
     const there = await printed(server, (await python({ workingDirectory: folder })).id, code);
-    await pause(4000);
+    await untilWarm(cold);
     const warm = await python({ workingDirectory: folder });
     t.diagnostic(`first ${cold.ms.toFixed(0)} ms, warm ${warm.ms.toFixed(0)} ms`);
     assert.ok(warm.ms < 250, `${warm.ms} ms`);

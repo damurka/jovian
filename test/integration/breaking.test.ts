@@ -156,7 +156,7 @@ test('R code made to break its kernel', { skip }, async (t) => {
 
     await t.test('children: what they print is the cell\'s, and their end does no harm', { skip: posix }, async () => {
         const { sessionId } = await server.createR();
-        const ran = await run(server, sessionId, 'x <- parallel::mclapply(1:3, function(i) { cat("child", i, "\\n"); message("on stderr"); i }, mc.cores = 3); sum(unlist(x))');
+        const ran = await run(server, sessionId, 'x <- parallel::mclapply(1:3, function(i) { cat(paste0("child ", i, " \\n")); message("on stderr"); i }, mc.cores = 3); sum(unlist(x))');
         assert.strictEqual(ran.status, 'ok', JSON.stringify(ran));
         for (const i of [1, 2, 3]) assert.match(textOf(ran), new RegExp(`child ${i} \n`));
         assert.strictEqual(textOf(ran, 'stderr').match(/on stderr/g)?.length, 3);

@@ -16,10 +16,22 @@ test('a limit that is no number is refused at the start', { skip }, () => {
 });
 
 test('memory: more than the limit cannot be allocated, and the session goes on', { skip: skip || (process.platform === 'darwin' && 'not on macOS') }, async (t) => {
-    const server = await Themisto.start(['--max-memory-mb', '600']);
+    // What R takes before it does anything counts too, and differs widely: OpenBLAS maps memory for each processor
+    let itself = 140;
+    if (process.platform === 'linux') {
+        const free = await Themisto.start();
+        t.after(() => free.stop());
+        const { sessionId: id } = await free.createR();
+        const said = await run(free, id, 'cat(grep("^VmData", readLines("/proc/self/status"), value = TRUE))');
+        itself = Math.ceil(Number(/VmData:\s*(\d+) kB/.exec(JSON.stringify(said.output).replaceAll('\\t', ' '))![1]) / 1024);
+        t.diagnostic(`R itself: ${itself} MB`);
+    }
+    const most = itself + 460;
+    const server = await Themisto.start(['--max-memory-mb', String(most)]);
     t.after(() => server.stop());
     const { sessionId } = await server.createR();
-    assert.strictEqual((await run(server, sessionId, 'x <- numeric(2e7); y <- 1')).status, 'ok'); // 160 MB
+    const fits = await run(server, sessionId, 'x <- numeric(2e7); y <- 1'); // 160 MB
+    assert.strictEqual(fits.status, 'ok', JSON.stringify(fits));
     for (const code of ['z <- numeric(1.2e8)', 'z <- lapply(1:20, function(i) numeric(1e7) + i)']) {
         const result = await run(server, sessionId, code);
         assert.strictEqual(result.status, 'error', code);
@@ -31,7 +43,7 @@ test('memory: more than the limit cannot be allocated, and the session goes on',
         const { sessionId: id } = await server.json('/sessions', 'POST', { kernelType: 'r', rHome: R_HOME, limits: { memoryMb } });
         return (await server.json(`/sessions/${id}`)).options.limits;
     };
-    assert.deepStrictEqual([await limited(400), await limited(9000)], [{ memoryMb: 400 }, { memoryMb: 600 }]);
+    assert.deepStrictEqual([await limited(most - 200), await limited(most + 9000)], [{ memoryMb: most - 200 }, { memoryMb: most }]);
     await server.json(`/sessions/${sessionId}/restart`, 'POST', {});
     assert.strictEqual((await run(server, sessionId, 'z <- numeric(1.2e8)')).status, 'error');
 });

@@ -109,7 +109,7 @@ test('sharing kernels', { skip: !canRun && 'themisto, elara or R is missing' }, 
     });
 
     await t.test('another program\'s kernel on the ports chosen for one is not taken for it', async () => {
-        const { argv } = JSON.parse(readFileSync(join(kernels, 'kernels', 'test-r', 'kernel.json'), 'utf8')) as { argv: string[] };
+        const { argv, env } = JSON.parse(readFileSync(join(kernels, 'kernels', 'test-r', 'kernel.json'), 'utf8')) as { argv: string[]; env: object };
         const began = join(kernels, 'began');
         // the first time, a kernel with another key has the ports, and the one started ends a little later
         const script = `
@@ -121,7 +121,7 @@ test('sharing kernels', { skip: !canRun && 'themisto, elara or R is missing' }, 
             if (first) setTimeout(() => kernel.kill('SIGKILL'), 2500);`.replace(/"\{connection_file\}"/g, '"FILE"');
         mkdirSync(join(kernels, 'kernels', 'test-taken'));
         writeFileSync(join(kernels, 'kernels', 'test-taken', 'kernel.json'), JSON.stringify({
-            argv: [process.execPath, '-e', script, '{connection_file}'], display_name: 'Taken', language: 'R', interrupt_mode: 'message'
+            argv: [process.execPath, '-e', script, '{connection_file}'], env, display_name: 'Taken', language: 'R', interrupt_mode: 'message'
         }));
         const { sessionId } = await server.json('/sessions', 'POST', { kernelName: 'test-taken' });
         const a = await attach(sessionId);
@@ -193,6 +193,7 @@ test('SessionManager: a kernel by name, and a restart by someone else', { skip: 
 test('Themisto starts without Elara, and runs an installed kernel', { skip: !canRun && 'themisto, elara or R is missing' }, async (t) => {
     const server = await Themisto.start([], { JUPYTER_PATH: jupyterPath() }, themistoAlone());
     t.after(() => server.stop());
+    for (let i = 0; i < 50 && !server.log.includes('NOTE: no R kernel'); i++) await new Promise((resolve) => setTimeout(resolve, 100)); // (stderr comes by itself)
     assert.match(server.log, /NOTE: no R kernel executable/);
     const r = await server.fetch('/sessions', { method: 'POST', body: JSON.stringify({ kernelType: 'r', rHome: R_HOME }) });
     assert.ok(r.status >= 400);

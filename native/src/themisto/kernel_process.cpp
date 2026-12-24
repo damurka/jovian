@@ -904,9 +904,10 @@ namespace themisto
                 _exit(127);
             }
 
+#ifndef __APPLE__ // (which has no such limit, and refuses this one)
             if (m_options.memoryLimitBytes > 0)
             {
-                // Its heap and what it maps for itself (Linux 4.7 and newer). macOS takes this and does nothing.
+                // Its heap and what it maps for itself (Linux 4.7 and newer).
                 rlimit limit{};
                 limit.rlim_cur = limit.rlim_max = static_cast<rlim_t>(m_options.memoryLimitBytes);
                 if (setrlimit(RLIMIT_DATA, &limit) != 0)
@@ -917,6 +918,7 @@ namespace themisto
                     _exit(127);
                 }
             }
+#endif
             for (const auto& [name, value] : m_options.extraEnv)
             {
                 setenv(name.c_str(), value.c_str(), 1);

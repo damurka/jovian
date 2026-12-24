@@ -444,8 +444,8 @@ namespace themisto
         lasting.history = std::make_shared<ExecutionHistory>();
         Listener watcher;
         watcher.onMessage = [queue = lasting.queue, history = lasting.history](const RelayedMessage& message) {
+            history->see(message); // first: whoever is told that a cell is over finds all of it there
             queue->see(message);
-            history->see(message);
         };
         watcher.onEvent = [queue = lasting.queue, history = lasting.history](SessionEvent event, const std::string&) {
             queue->onEvent(event);
