@@ -1,46 +1,93 @@
 # A wrapper in another language
 
-Themisto does the managing; a client library only turns its messages into its own language's events and promises. `lib/` is the one for JavaScript. Any language with HTTP, WebSockets and JSON can have another: [`examples/python-client/jovian.py`](../../examples/python-client/jovian.py) is one in Python, about a hundred lines.
+Use Jovian from Python, C#, Go or anything else with HTTP and JSON. Themisto does the work, so a wrapper is small: [the one in Python](../../examples/README.md#a-client-in-python) is about a hundred lines.
 
-The rule: **what a second language would have to write again belongs in Themisto.**
+## Try it with curl
 
-| Themisto does | A wrapper does |
-|---|---|
-| Finds R, Python and Stata, starts and watches the kernels | Starts Themisto, or is given the address of one that runs |
-| Queues what clients run, one at a time, with timeouts, interrupts and `stopOnError` | Sends `execute`, waits for `executed` |
-| Keeps the history of a session, on disk too | Asks for it |
-| Runs code for a client that has no WebSocket, or does not wait | Sends `POST …/execute`, or `…/jobs` |
-| Keeps kernels started ahead, holds sessions to their limits | Passes the options on |
-| Serves Shiny apps to visitors, starts them, watches them | Nothing |
-| Lists variables, reads tables, calls R's package and help functions, starts Shiny apps | Sends `ask`, waits for `answer` |
-| Installs R and Python packages | Reads the lines of `POST /installs/:what` |
-| Keeps output while no client is there, tells clients of restarts | Passes on what arrives |
-
-## The shortest one
-
-With HTTP alone, for code whose output can wait until it has ended: start Themisto, `POST /sessions`, and
+Start Themisto. It prints a line of JSON with its ports and its token:
 
 ```bash
-curl -H "Authorization: Bearer $TOKEN" -d '{"code":"summary(cars)"}' http://127.0.0.1:$PORT/sessions/$ID/execute
+JOVIAN_SUPERVISOR_TOKEN=<your token> themisto --port 8899
 ```
 
-answers with all that came of it ([Protocol](../protocol.md#post-sessionsidexecute-and-jobs)). `"stream": true` has the output come line by line, and `/jobs` answers at once. What needs the WebSocket: answering `readline()`, comms, completion, being told of a restart, and seeing what others run.
+In another terminal, create a session:
 
-## What to write
+```bash
+TOKEN=<your token>
+curl -H "Authorization: Bearer $TOKEN" -d '{"kernelType":"r"}' http://127.0.0.1:8899/sessions
+```
 
-1. **Start Themisto** and read its stdout up to the `supervisorReady` line: the ports and the token ([Protocol](../protocol.md#2-themistos-http-api)). Go on reading stdout and stderr, or send them somewhere: a full pipe stops the process. When done, `POST /shutdown`.
-2. **Create a session**: `POST /sessions`, with the token as `Authorization: Bearer <token>`. `{"kernelType":"r"}` is enough. The answer's `options` say what was found.
-3. **Connect**: `ws://127.0.0.1:<wsPort>/sessions/<id>/messages?token=<token>`. Send no `Origin` header; some WebSocket libraries do unless told not to. Split each message on newlines: every line is a frame.
-4. **Run code**: send `{"type":"execute","id":"…","code":"…","options":{…}}` with an id of your own that is unique. `message` frames whose `parent_msg_id` is that id are its output. The `executed` frame with that id is its end, and comes after all of its output. There is no need to watch for the kernel's `execute_reply` or `status`.
-5. **Ask**: send `{"type":"ask","id":"…","what":"variables"}` and wait for the `answer` with that id.
-6. **Interrupt**: `{"type":"request","id":"…","channel":"control","msgType":"interrupt_request","content":{}}`.
-7. **Input**: a `message` frame with `msg_type` `input_request` is a question; answer with `{"type":"inputReply","value":"…"}`. It comes only for code run with `allowStdin`, except R's questions to the application ([the `'ui'` event](../api/session.md#the-hosts-ui-ui-event)), which carry `jovian_ui` and always need an answer.
+Take the `sessionId` from the answer, and run code:
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" -d '{"code":"summary(cars)"}' http://127.0.0.1:8899/sessions/<sessionId>/execute
+```
+
+The answer has everything the code produced. For many programs this is enough.
+
+| You want | Then |
+|---|---|
+| The output as it comes | Add `"stream": true` |
+| Not to wait at all | Send to `/jobs` instead of `/execute` |
+| To answer `readline()`, complete names, use comms, or see what others run | Use the WebSocket, below |
+
+[Protocol](../protocol.md#post-sessionsidexecute-and-jobs) has all of it.
+
+## Build the full one
+
+```mermaid
+sequenceDiagram
+    participant W as Your wrapper
+    participant T as Themisto
+    W->>T: start it
+    T-->>W: supervisorReady { ports, token }
+    W->>T: POST /sessions
+    T-->>W: { sessionId, options }
+    W->>T: WebSocket /sessions/:id/messages
+    W->>T: execute { id, code }
+    T-->>W: message, message, …
+    T-->>W: executed { id, status }
+```
+
+1. **Start Themisto**, and read its stdout up to the `supervisorReady` line. It has the ports and the token. Keep reading stdout and stderr, or send them to a file: a full pipe stops the process.
+2. **Create a session** with `POST /sessions`. `{"kernelType":"r"}` is enough. The answer's `options` say which R was found.
+3. **Connect** to `ws://127.0.0.1:<wsPort>/sessions/<id>/messages?token=<token>`. Split what arrives at newlines: every line is a frame. Send no `Origin` header; some libraries do unless told not to.
+4. **Run code.** Send this, with an id of your own:
+
+   ```json
+   {"type": "execute", "id": "1", "code": "1 + 1", "options": {}}
+   ```
+
+   Its output is in the `message` frames whose `parent_msg_id` is your id. `executed` with your id comes last, and is the end.
+5. **When you are done**, send `POST /shutdown`.
+
+Then add what you need:
+
+| For | Send |
+|---|---|
+| Interrupting | `{"type":"request","id":"2","channel":"control","msgType":"interrupt_request","content":{}}` |
+| Variables, tables, packages, Shiny | `{"type":"ask","id":"3","what":"variables"}`, and wait for `answer` |
+| Answering a question | `{"type":"inputReply","value":"Ada"}`, after a `message` with `msg_type` `input_request` |
+
+Questions come only for code run with `allowStdin`. The exception is what [R asks your app](../api/session.md#the-hosts-ui-ui-event): it carries `jovian_ui`, and always needs an answer.
 
 ## What is easy to miss
 
-- **No timeout is set** unless `options.timeout` says so. (`lib/` sends 30 seconds.)
-- **Give up on everything you wait for** at a `kernelExit` or `kernelRestarted` frame: no end or answer follows for it. The same goes for a connection that closes.
-- **A `requestError`** with your id also ends the wait: it was refused, and never ran.
-- **What a client sent still runs when the client leaves**, the cells that wait in the queue included. How they ended is told to the clients that are there, or kept for the next one. Ignore ids you don't know.
-- **The queue is the session's**, not the client's: what another client runs comes first if it was sent first.
-- Unknown frame types and fields may be added: ignore them. `GET /` says which version of the API it is.
+- **Set a timeout.** There is none unless `options.timeout` says so. The JavaScript library sends 30 seconds.
+- **Stop waiting when the kernel goes.** After `kernelExit`, `kernelRestarted`, or a closed connection, no more ends or answers come.
+- **`requestError` with your id is an end too.** The code never ran.
+- **Ignore ids and frames you don't know.** Other clients run code in the same session, and new kinds of frame may come. `GET /` tells the version of the API.
+- **Leaving stops nothing.** What you sent still runs, and its end is kept for the next client.
+- **The queue belongs to the session.** Code that another client sent first runs first.
+
+## What Themisto does for you
+
+The rule: **what a second language would have to write again belongs in Themisto.** So don't write these yourself:
+
+- finding R, Python and Stata, starting them and watching them
+- the queue, timeouts, interrupts and `stopOnError`
+- history, also on disk
+- installing R and Python packages: `POST /installs/:what`
+- listing variables, reading tables, R's help
+- kernels started ahead, limits, and Shiny apps
+- keeping output while no client is there

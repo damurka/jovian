@@ -1,9 +1,8 @@
 import type { JupyterMessage } from './messages.js';
 
 /**
- * 'notice' is for the few things a user should be told even when the library
- * is otherwise quiet (e.g. the one-time install of the R packages, which takes
- * a while); it sits between 'info' and 'warn'.
+ * 'notice' sits between 'info' and 'warn'. It is for what a user should be told even when the library is quiet, such as
+ * an install that takes a while.
  */
 export type LogLevel = 'trace' | 'debug' | 'info' | 'notice' | 'warn' | 'error';
 
@@ -289,12 +288,9 @@ export interface ExecutionResult {
 }
 
 /**
- * One past execute() call's full record: the code that ran, its kernel-
- * reported execution count (if the reply included one -- a silent execution
- * never gets one), and every iopub message it produced (stream/
- * execute_result/display_data/error/status/...), in arrival order. See
- * Session.getHistory() for how long it is kept and how it differs from
- * queryKernelHistory().
+ * One past execute(): the code, and every message it produced, in order.
+ *
+ * A silent one has no `executionCount`. Session.getHistory() says how long it is kept.
  */
 export interface ExecutionHistoryEntry {
     code: string;
@@ -547,11 +543,13 @@ export interface StataDataPage {
 }
 
 /**
- * A request of the R code to the host's UI: Session's 'ui' event. What R's rstudioapi asks of RStudio (the R kernel's
- * .rs.api.* functions): open a file (`navigateToFile`), show a URL (`viewer`), ask a question (`showPrompt`,
- * `showQuestion`, `askForPassword`), read the editor (`getActiveDocumentContext`) ... A notification has no
- * `reply`; a question has one, and the R code waits for it: call it with the answer (null for none, which gives the
- * R function its default). A question nobody listens for is answered with none.
+ * What R code asks of your app, as it would of RStudio: Session's 'ui' event.
+ *
+ * It may open a file (`navigateToFile`), show a page (`viewer`), ask something (`showPrompt`, `showQuestion`,
+ * `askForPassword`) or read the editor (`getActiveDocumentContext`).
+ *
+ * A question has a `reply`, and the R code waits for it. Call it with the answer, or with null for none. Without a
+ * listener, the answer is none.
  */
 export interface UiRequest {
     method: string;

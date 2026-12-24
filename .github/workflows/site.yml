@@ -1,0 +1,48 @@
+name: Site
+
+# The documentation site, https://damurka.github.io/jovian/ (site/, docs/development.md): built from main and published
+# whenever something it is made of changes there. Pull requests build it and check its links in ci.yml.
+# Needs Settings > Pages > Source: GitHub Actions, once.
+
+on:
+  push:
+    branches: [main]
+    paths: ['docs/**', 'site/**', 'lib/**', 'examples/**', 'packages/hera/README.md', '*.md', '.github/workflows/site.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One at a time; one that has started is not stopped half way
+concurrency:
+  group: site
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build and publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Build the site and check its links
+        run: npm run build:site
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist/site
+
+      - id: deploy
+        uses: actions/deploy-pages@v5

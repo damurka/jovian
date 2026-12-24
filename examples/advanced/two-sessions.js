@@ -1,20 +1,5 @@
-// Demonstrates the point of Jovian's process-per-session architecture:
-// each session spawns its own `elara` process via `themisto`, so one
-// session blocking on a long-running R call never starves another --
-// they're different embedded R interpreters entirely, not two objects
-// sharing one. Ports are auto-assigned per session
-// (find_free_port() in native/src/adrastea/transport/common/middleware.cpp),
-// so nothing here collides regardless of how many sessions run at once.
-//
-// Session 1 runs a slow, blocking call (Sys.sleep()); Session 2 fires off
-// quick execute() calls concurrently and gets replies immediately,
-// without waiting for Session 1 to finish.
-//
-// Run from the repo root after `npm run build`:
-//   node examples/advanced/two-sessions.js
-//
-// Set R_HOME (and R_PATH/R_LIBS if needed) to your own R installation --
-// see examples/basic/simple-execute.js for the minimal single-session form.
+// Two sessions at once. The first is busy for five seconds; the second answers meanwhile, because each has an R process
+// of its own. Jovian finds R itself. To use another one, set R_HOME.
 import { SessionManager } from '../../dist/lib/index.js';
 
 const manager = new SessionManager();
@@ -23,8 +8,6 @@ const rOptions = {
     rHome: process.env.R_HOME,
     rPath: process.env.R_PATH,
     rLibs: process.env.R_LIBS
-    // Note: a `logger` callback can't cross the process boundary to a
-    // session's child process -- use the 'message'/'stdout' events below instead.
 };
 
 async function runSession1(session) {
@@ -49,12 +32,7 @@ async function runSession2(session) {
     console.log(`[Session 2] 1 + 1 result: ${mathResult.success ? 'ok' : 'error'} (+${((Date.now() - start) / 1000).toFixed(1)}s)`);
 }
 
-// A session actively running a blocking call (Session 1's Sys.sleep())
-// can't process a graceful shutdown_request until that call returns -- its
-// R interpreter thread is the same thread that would need to notice the
-// request. So Ctrl+C tries a graceful stopAll() first, but falls back to
-// forcibly killing every session's process after a timeout, so exiting is
-// never blocked on a session that's busy.
+// On Ctrl+C, ask the sessions to stop. One that is busy can't hear it, so after five seconds they are ended by force.
 let shuttingDown = false;
 process.on('SIGINT', async () => {
     if (shuttingDown) return;

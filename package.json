@@ -23,6 +23,7 @@
     "clean": "node scripts/clean.js",
     "build:native": "cmake --build dist/native --config Release",
     "build:lib": "tsc --build",
+    "build:site": "npm --prefix site ci --ignore-scripts && npm --prefix site run build",
     "build": "node scripts/build.js",
     "compile": "cmake -S . -B dist/native -DCMAKE_TOOLCHAIN_FILE=\"%VCPKG_ROOT%/scripts/buildsystems/vcpkg.cmake\" && cmake --build dist/native --config Release",
     "rebuild": "npm run clean && npm run build",

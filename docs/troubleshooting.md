@@ -1,112 +1,371 @@
 # Troubleshooting
 
-Messages below are quoted from the code. **First habit:** a kernel that fails to start reports only a generic error to your code; the real cause is on stderr, prefixed `[elara]` (R), `[carpo]` (Python) or `[callisto]` (Stata) — the supervisor re-prints everything the kernel writes. Read that output first.
+Find what you see, open it, and do what it says.
 
-## Building
+> [!TIP]
+> A session that doesn't start tells your code very little. The kernel says more. Run your program once like this and read the lines that start with `[elara]` (R), `[carpo]` (Python) or `[callisto]` (Stata):
+>
+> ```bash
+> JOVIAN_LOG_LEVEL=debug node app.js
+> ```
 
-| Symptom | Cause / fix |
-|---|---|
-| CMake cannot find `nlohmann_json` / `zeromq` / `cppzmq` / `httplib` / `ixwebsocket` | vcpkg's toolchain was not used. Set `VCPKG_ROOT` and re-configure with `-DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake` (`npm run build` does this when `VCPKG_ROOT` is set). |
-| `FindR.cmake requires the following variables to be set: R_COMMAND` | `cmake/FindR.cmake` runs `R RHOME`; put `R` on `PATH` or pass `-DR_COMMAND=<path to R>`. Only R's *headers* are needed to build. |
-| `R.h: No such file or directory` (Debian/Ubuntu) | Install `r-base-dev`. `cmake/FindR.cmake` finds Debian's split headers (`R.h` in `/usr/share/R/include`) via `R CMD config --cppflags`; if your R reports no such directory, add it with `-DCMAKE_CXX_FLAGS=-I<dir containing R.h>`. |
-| `ERR_UNKNOWN_FILE_EXTENSION … ".ts"` running the tests | The Node build has no TypeScript type stripping (Ubuntu's packaged `nodejs`). Use the official build from nodejs.org. |
-| `undefined reference to uuid_generate` (Linux) | Install `uuid-dev` (`sudo apt-get install uuid-dev`). |
-| `LNK1104: cannot open file '…\themisto.exe'` (Windows) | A `themisto` / `elara` / `carpo` process is still running from an earlier run. Kill strays (`tasklist \| findstr /i "themisto elara carpo"`) — or run against a *copy* of `dist/native/Release` via `JOVIAN_NATIVE_DIR`. |
-| C++23 / `/std:c++latest` errors on Windows | Use Visual Studio 2026 (the toolset the repo is built with); older toolsets are untested. |
-| Unit tests fail after editing `lib/` | The tests import `dist/lib`: run `npm run build:lib`. |
+## My program
 
-## Creating a session
+<details>
+<summary>It never ends</summary>
 
-| Message | Meaning and fix |
-|---|---|
-| `jovian: the kernel binaries were not found. Expected the '@damurka/jovian-<os>-<cpu>' package …` | The platform package was not installed: it is an optional dependency, so `npm install --omit=optional` / `--no-optional` skips it (reinstall without the flag), or a lockfile made on another OS omitted it (`npm install` on this OS). In a source checkout: run `npm run build`, or set `$JOVIAN_NATIVE_DIR`. |
-| `jovian: there are no prebuilt kernels for <os>-<cpu> (supported: …)` | Prebuilt packages exist for `win32-x64`, `linux-x64`, `linux-arm64`, `darwin-x64` and `darwin-arm64` only (Windows on ARM and 32-bit ARM Linux are not supported). Elsewhere, [build from source](building.md#using-your-own-build) and set `$JOVIAN_NATIVE_DIR` to `dist/native/Release`. |
-| `version 'GLIBC_2.xx' not found` on Linux | The prebuilt Linux binaries need a glibc at least as new as the one they were built with (Ubuntu 24.04: 2.39). Build from source on the older system. |
-| `Supervisor process exited before it was ready (code 1)` | `themisto` refused to start; the `[themisto] FATAL: …` line in the error says why (a port in use, or [options](guides/server.md) that would leave it open to anyone). |
-| `no kernel executable is configured for kernelType 'r' …` | `elara` is missing next to `themisto` (`[themisto] NOTE: no R kernel executable found`). Other kernels are unaffected. |
-| `no kernel executable is configured for kernelType 'python' …` | `carpo` was not built (or not found beside `themisto`). It is built by default; check `dist/native/Release/carpo[.exe]` and Themisto's `[themisto] NOTE: no Python kernel executable found` line. R sessions are unaffected. |
-| `no kernel executable is configured for kernelType 'stata' …` | The same for `callisto` (`[themisto] NOTE: no Stata kernel executable found`). |
-| `workingDirectory does not exist or is not a directory: <path>` | Create the directory first, or fix the path. |
-| `401 missing or wrong access token` / WebSocket closed with 4401 | Something called Themisto without the token from its ready line. The library sends it; a tool calling the API directly must send `Authorization: Bearer <token>` (or `?token=` on the WebSocket). See [Protocol](protocol.md#access). |
-| `403 requests from web pages are not accepted` / close code 4403 | The request had an `Origin` header, as every browser request does. Call the API from Node, or allow the page with [`--allow-origin`](guides/server.md#web-pages). |
-| `kernelType 'ark' needs arkPath …` | No Ark was found: install Positron, or pass `arkPath` / set `ARK_PATH`. |
-| `Assertion failed: !(handle->flags & UV_HANDLE_CLOSING), file src\win\async.c` when a Node process exits (Windows) | A Node bug on Windows ([nodejs/node#56645](https://github.com/nodejs/node/issues/56645)): `process.exit()` right after network activity. It happens only as the process ends; with `persistent`, the sessions are unaffected. Let the process end on its own, or wait a moment before `process.exit()`. |
-| `Kernel process exited before it could register -- check its stderr output for the actual error.` | The kernel crashed at start-up. The exception's message ends with `Kernel output:` and the kernel's own error lines; for the full output run with `JOVIAN_LOG_LEVEL=debug` (or `new SessionManager({ kernelOutput: true })`). See the R / Python sections below. |
-| `fatal: cannot bind tcp://127.0.0.1:<port>: Address in use (the port was chosen by whoever started this process …)` | Only for a kernel started from a connection file (by Jupyter, or a `kernelType: 'jupyter'` session): another process took one of the ports between the launcher choosing it and the kernel binding it. Start the kernel again; new ports are chosen. Jovian's own sessions are not given ports, so they cannot hit this. |
-| `Did not receive kernel configuration within 60s -- the kernel process is still running but never registered. Check its stderr output for what it's doing.` | The kernel started but hung before registering — e.g. R blocked loading packages, a very slow disk, or a security product scanning the process. Run with `JOVIAN_LOG_LEVEL=debug` to print the kernel's output and see how far it got. |
-| `WebSocket connection to session <id> failed` / `Session <id> closed before it was ready` | The supervisor accepted the session but the WebSocket could not be established/kept — usually the supervisor died. Look for its exit. |
+Themisto is still running. Call this when you are done:
 
-### R
+```js
+await manager.stopAll();
+```
 
-| Symptom | Cause / fix |
-|---|---|
-| `Could not load R.dll (…). Is R installed? Checked PATH and R_HOME=… Install R from https://cran.r-project.org, or make sure R_HOME/the R bin directory is configured correctly.` | Windows: `rHome` wrong, or `rPath` (the folder containing `R.dll`, normally `<R_HOME>\bin\x64`) is not right. |
-| `R_HOME is not set -- elara needs a working R installation to run. …` | The library could not find R (it tries `$R_HOME`, `R RHOME`, and on Windows the registry): put R on `PATH` or pass `rHome` (`R RHOME` prints it). |
-| `No libpython3.*.so* … was found under '/lib' … Is Python installed at ''?` | The library could not find Python (it tries `$PYTHONHOME`, then `python3`/`python` on `PATH`): install Python 3 (`sudo apt install python3`) or pass `pythonHome`. |
-| `ERROR: failed to lock directory '<library>' for modifying. Try removing '<library>/00LOCK-<pkg>'` | An earlier install of that package was interrupted (Ctrl+C, a kill, a timeout) and left its lock folder, which makes R refuse every later install of it. Clear it: `rm -rf <library>/00LOCK-*` (Windows: delete the `00LOCK-*` folder), then install again. |
-| `ERROR: the kernel's R code (hera) could not be loaded: …` | Elara could not load its built-in R code; the text after the colon is R's error. After an edit to `packages/hera`, it is usually an error in those files (or a name without a dot: the kernel refuses those); otherwise report it as a bug. |
-| `Could not load …/lib/libR.so (…). Is R installed at '…'? If this R was built from source, it needs to have been configured with --enable-R-shlib, or no libR.so exists at all` | Use a distribution/CRAN R, or rebuild R with `--enable-R-shlib`. |
-| No `libR.dylib` on macOS | Point `rHome` at the framework's `Resources` directory (what `R RHOME` prints). |
+</details>
 
-#### R code fails after the kernel started
+<details>
+<summary>It crashes with <code>Unhandled 'error' event</code></summary>
 
-- `there is no package called '…'` — the package is not in `rLibs` / the default library of that R installation.
+An error in R or Python code arrives as Node's `'error'` event, and Node ends the process when nobody listens. Listen, even if you do nothing:
 
-### Python
+```js
+session.on('error', () => {});
+```
 
-| Message | Cause / fix |
-|---|---|
-| `No python3NN.dll was found directly under python_home ('…'). Is Python installed there? …` | Windows: `pythonHome` must be the install root that directly contains `python3NN.dll`. |
-| `No libpython3.*.so*/.dylib was found under '<home>/lib' (or lib64/, lib/<arch>-linux-gnu/). …` | POSIX: `pythonHome` must be the prefix whose `lib/`, `lib64/` or `lib/<arch>-linux-gnu/` has the shared library (a distribution Python works with `pythonHome: '/usr'`). Some builds (pyenv without `--enable-shared`, some Homebrew/conda layouts) have none. |
-| `Could not load <path> (…)` | The library was found but would not load — a 32/64-bit mismatch or a missing dependency. |
-| Imports from your venv fail | Set `venvPath` **and** keep `pythonHome` at the base install (`sys.base_prefix`). Inside a venv, `sys.prefix` has neither libpython nor the standard library. |
+</details>
+
+<details>
+<summary><code>jovian: the kernel binaries were not found</code></summary>
+
+The package for your system is missing. Install again, on this computer, without `--omit=optional` or `--no-optional`:
+
+```bash
+npm install @damurka/jovian
+```
+
+In a source checkout, run `npm run build` first.
+
+</details>
+
+<details>
+<summary><code>jovian: there are no prebuilt kernels for …</code></summary>
+
+There is no ready-made package for your system. [Build Jovian from source](building.md#using-your-own-build), then set `JOVIAN_NATIVE_DIR` to `dist/native/Release`.
+
+</details>
+
+<details>
+<summary><code>version 'GLIBC_2.xx' not found</code></summary>
+
+Your Linux is older than Ubuntu 24.04, which the packages are made for. Update it, or [build from source](building.md).
+
+</details>
+
+<details>
+<summary><code>Assertion failed: !(handle->flags & UV_HANDLE_CLOSING)</code> as my program ends</summary>
+
+This is [a fault in Node on Windows](https://github.com/nodejs/node/issues/56645), when `process.exit()` comes right after network activity. Nothing is lost. Let the program end by itself, or wait a moment before `process.exit()`.
+
+</details>
+
+## Starting a session
+
+<details>
+<summary><code>Kernel process exited before it could register</code></summary>
+
+The kernel ended as it started. Its own reason is at the end of the message, after `Kernel output:`. Look for that text here.
+
+</details>
+
+<details>
+<summary><code>Did not receive kernel configuration within 60s</code></summary>
+
+The kernel is running, but stuck. A very slow disk or a virus scanner can do this. Run with `JOVIAN_LOG_LEVEL=debug` to see how far it got.
+
+</details>
+
+<details>
+<summary><code>workingDirectory does not exist or is not a directory</code></summary>
+
+Make the folder first, or correct the path. Jovian doesn't make it for you.
+
+</details>
+
+<details>
+<summary><code>no kernel executable is configured for kernelType …</code></summary>
+
+The kernel for that language is not beside `themisto`: `elara` for R, `carpo` for Python, `callisto` for Stata. Install Jovian again, or build it again if you use your own build. The other languages still work.
+
+</details>
+
+<details>
+<summary><code>Supervisor process exited before it was ready</code></summary>
+
+Themisto refused to start. The line with `[themisto] FATAL:` says why: a port that is in use, or [options](guides/server.md) that would leave it open to anyone.
+
+</details>
+
+<details>
+<summary><code>WebSocket connection to session … failed</code> or <code>closed before it was ready</code></summary>
+
+Themisto has most likely ended. Look for its last lines with `JOVIAN_LOG_LEVEL=debug`, and make a new `SessionManager`.
+
+</details>
+
+<details>
+<summary><code>cannot bind tcp://127.0.0.1: … Address in use</code></summary>
+
+Another program took the port in between. Start the kernel again, and it gets new ones. Only kernels started by Jupyter, or with `kernelType: 'jupyter'`, can have this.
+
+</details>
+
+<details>
+<summary><code>kernelType 'ark' needs arkPath</code></summary>
+
+Install Positron, or say where Ark is, with `arkPath` or `ARK_PATH`.
+
+</details>
+
+## R
+
+<details>
+<summary><code>R_HOME is not set</code> or <code>Could not load R.dll</code></summary>
+
+Jovian didn't find R. Ask R where it is, and pass that as `rHome`:
+
+```bash
+R RHOME
+```
+
+On Windows, if `R.dll` is not in `<rHome>\bin\x64`, pass its folder as `rPath`.
+
+</details>
+
+<details>
+<summary><code>Could not load … libR.so</code></summary>
+
+This R has no shared library. Use R from CRAN or from your Linux distribution, or build it with `--enable-R-shlib`.
+
+</details>
+
+<details>
+<summary>No <code>libR.dylib</code> on macOS</summary>
+
+`rHome` must be the framework's `Resources` folder. `R RHOME` prints it.
+
+</details>
+
+<details>
+<summary><code>there is no package called …</code></summary>
+
+The package is not in this R's libraries. Give its library as `rLibs`, or [install it](guides/packages.md).
+
+</details>
+
+<details>
+<summary><code>failed to lock directory … Try removing … 00LOCK</code></summary>
+
+An earlier install was cut off and left a lock. Delete the folder `00LOCK-<package>` in that library, then install again.
+
+</details>
+
+<details>
+<summary><code>the kernel's R code (hera) could not be loaded</code></summary>
+
+Did you change `packages/hera`? Then the error is in your change; R's message follows the colon. Otherwise it is a fault in Jovian: please [report it](https://github.com/damurka/jovian/issues).
+
+</details>
+
+## Python
+
+<details>
+<summary><code>No libpython3 … was found</code> or <code>No python3NN.dll was found</code></summary>
+
+`pythonHome` is not a Python that Jovian can load. Ask Python for the right folder:
+
+```bash
+python -c "import sys; print(sys.base_prefix)"
+```
+
+If that is what you passed, this Python has no shared library, as with some pyenv builds. Install another one, or build it with `--enable-shared`.
+
+</details>
+
+<details>
+<summary>My virtual environment's packages can't be imported</summary>
+
+Pass the environment as `venvPath`, and the Python it was **made from** as `pythonHome`. The environment itself can't be `pythonHome`.
+
+</details>
+
+<details>
+<summary><code>Could not load …</code>, though the file is there</summary>
+
+The library is 32-bit, or something it needs is missing. Use a 64-bit Python.
+
+</details>
+
+## Stata
+
+<details>
+<summary><code>No Stata shared library found</code></summary>
+
+You need Stata 17 or newer. If you have it, pass the folder with its program as `stataHome`.
+
+</details>
+
+<details>
+<summary><code>Cannot find license file</code></summary>
+
+Stata is installed but not licensed. Start Stata itself once, and enter the licence.
+
+</details>
 
 ## Running code
 
-| Symptom | Cause / fix |
-|---|---|
-| `Execution timed out after 30000ms (the kernel was interrupted)` | The default `timeout` fired. The supervisor interrupted the kernel, so it is usable again straight away. Raise the timeout (`execute(code, { timeout })`) or use `0` for none. With `interruptOnTimeout: false` the message has no parenthesis and the kernel is **still running** the code: `interrupt()` or restart it, or new work — and `complete()` / `inspect()` — queue behind it and look hung. |
-| `complete()` / `inspect()` / `kernelInfo()` time out (10 s) | The kernel is busy: it answers requests on the thread that runs code, so they wait until the running execution ends (only `interrupt()` is answered mid-run). Usually a long or timed-out execution left running (`interruptOnTimeout: false`, or a client that gave up without interrupting). `interrupt()` it. |
-| `Queue cleared` | The session was stopped, restarted, killed or crashed while your `execute()` was queued or running. |
-| `Execution queue is full` | More than `queueSize` (100) queued calls, of all the session's clients together. |
-| `Execution aborted: an earlier execution failed with stopOnError` | Expected: a previous call with `stopOnError` failed (`result.aborted === true`). |
-| `This execution didn't allow interactive input (allow_stdin was false) …` | Pass `{ allowStdin: true }` and answer `'input_request'` — see [Interactive input](guides/interactive-input.md). |
-| The process crashes with `Unhandled 'error' event` | You did not attach `session.on('error', …)`. Node throws for `'error'` without a listener. |
-| A script never exits | Call `await manager.stopAll()` — the supervisor's pipes keep the event loop alive. |
-| `execute()` never resolves while a Shiny app runs | `shiny::runApp()` blocks the kernel; use `createShiny()` (which passes `timeout: 0`) and `interrupt()` to stop it. |
-| `interrupt()` returned `false` | The kernel did not answer within 5 s: it is blocked waiting for `input()`, stuck in native code, or dead. See [Interrupting](guides/interrupting.md#limits). |
-| A request (`complete`, `kernelInfo`, …) times out after 10 s | The kernel is busy running code — requests other than interrupt wait for the running execution (Python sessions answer `complete` / `inspect` / `isComplete` during one; Stata sessions `isComplete`; R sessions `complete` / `inspect` of package functions, through a helper R process). Pass a larger `timeout`, or `waitForCell: false` to get an immediate "busy" answer instead. |
-| `Timed out waiting for a <x>_reply after <n>ms` | Same, or the kernel is hung. |
-| Comm messages seem lost | Attach the `'comm'` listener before running the R code that opens the comm; register the target before `new_comm()` (an unregistered target yields `NULL`). Comms only exist in R sessions. |
+<details>
+<summary><code>Execution timed out after 30000ms</code></summary>
 
-## Crashed and unresponsive sessions
+The code took longer than its `timeout`, and Jovian stopped it. The session is ready for more. Give the code more time, or `0` for no limit:
 
-| You see | Meaning |
-|---|---|
-| `'exit'` with `kernel process exited unexpectedly (process exited with code 0xc0000005 (STATUS_ACCESS_VIOLATION -- a native crash, e.g. in a compiled R package))` | The kernel process died. Common codes are decoded (`STATUS_STACK_OVERFLOW`, `STATUS_STACK_BUFFER_OVERRUN`). `await session.restart()` recovers the session under the same id. |
-| `'exit'` with `heartbeat gave up waiting for a response (…)` | The process is alive but stopped answering pings for about a minute — deadlocked or stuck in a native call. Restart it. |
-| `session.status().heartbeat` shows `misses > 0` (the playground's HEARTBEAT readout says "no reply") | The kernel process is still there but is not answering pings — it is stuck (deadlocked, or inside a native call that never returns), not merely busy: a busy kernel keeps answering from its heartbeat thread. If it does not recover, the heartbeat gives up after about a minute and you get the `'exit'` event above; restart it earlier if you can't wait. |
-| `'exit'` with `kernel process exited unexpectedly` while the heartbeat looked healthy a moment before | The process died between pings; process exit is detected by the OS process handle within milliseconds and does not wait for the heartbeat. `heartbeat` is a liveness hint, the exit event is authoritative. |
-| `'exit'` with `WebSocket connection to the supervisor closed unexpectedly` | The supervisor process is gone; create a new `SessionManager`. |
-| `The session's kernel has ended (<reason>); restart() starts a new one` | Code was sent to a session whose kernel died (the reason is the one its `'exit'` event gave). `await session.restart()`, or create a new session. |
-| An install says `Waiting for N sessions using <package> to end before replacing it` and stays there | Those sessions have the package loaded (or are running code, which counts). End or restart them, or call with `whenInUse: 'defer'` to get a `PACKAGES_IN_USE` error naming them instead of waiting. |
-| `Cannot restart session <id>: it was already stopped` | `stop()` is final. Create a new session. |
-| Orphaned `elara`/`carpo` processes after a hard kill of Node | Kernels normally die with the supervisor (a Windows job object kills them when it exits); a supervisor that itself survived (killed test runner) keeps them. End the `themisto` process. |
+```js
+await session.execute(code, { timeout: 0 });
+```
 
-## Interrupt does nothing
+</details>
 
-- Idle kernel: nothing to interrupt (that is normal; `interrupt()` still returns `true`).
-- Long native call (a C extension, a blocking read): interrupted only when it returns to the interpreter.
-- Waiting on `input()`: answer it first.
-- Linux/macOS: the interrupt path there (`pthread_kill`) is newer than the Windows one; if a Python `time.sleep()` does not wake on your platform, please report it with the platform and Python version.
+<details>
+<summary><code>complete()</code>, <code>inspect()</code> or <code>kernelInfo()</code> time out</summary>
 
-## Playground
+The kernel is running code, and answers when that ends. Pass `waitForCell: false` to hear at once that it is busy. If the code was left running by mistake, call `session.interrupt()`.
 
-| Symptom | Fix |
-|---|---|
-| `next: not found` / dependencies missing | `npm run playground:install` (the playground has its own `node_modules`). |
-| Sessions fail with the supervisor executable missing | Run `npm run build` first; or set `JOVIAN_NATIVE_DIR`. |
-| R/Python not pre-filled | Set `R_HOME` / `PYTHONHOME`, or enter the paths in the *New Kernel Session* dialog. |
-| Port in use | `PLAYGROUND_PORT=4200 npm run playground`. |
-| Packages tab: "This session uses R's own library…" | The installer tells which sessions use a library by their first library path. Create the sessions with the same *library path* to see an update wait for, or defer to, a session that has the package loaded. |
-| Packages tab: "This Python session has no virtual environment" | Packages go into a virtual environment, never into the base Python. Create the session with a *virtual environment* path. |
+</details>
+
+<details>
+<summary><code>execute()</code> never resolves while a Shiny app runs</summary>
+
+`shiny::runApp()` keeps the session until the app ends. Start the app with `createShiny()` instead, and stop it with `interrupt()`.
+
+</details>
+
+<details>
+<summary><code>This execution didn't allow interactive input</code></summary>
+
+The code asked a question. Allow that with `{ allowStdin: true }`, and answer the `'input_request'` event: see [Interactive input](guides/interactive-input.md).
+
+</details>
+
+<details>
+<summary><code>Queue cleared</code></summary>
+
+The session was stopped, restarted or crashed before your code had its turn. Run it again in a session that works.
+
+</details>
+
+<details>
+<summary><code>Execution queue is full</code></summary>
+
+A hundred calls are waiting already, from all clients of the session together. Wait for some to end, or raise `queueSize`.
+
+</details>
+
+<details>
+<summary><code>Execution aborted: an earlier execution failed with stopOnError</code></summary>
+
+This is what `stopOnError` is for: earlier code failed, so this was skipped. `result.aborted` is `true`.
+
+</details>
+
+<details>
+<summary><code>interrupt()</code> does nothing, or returns <code>false</code></summary>
+
+- **Waiting for `input()`**: answer it first.
+- **In a long call into C code**: it stops when that call returns. If it doesn't, use `restart()`.
+- **Idle**: there is nothing to stop.
+
+See [what can't be interrupted](guides/interrupting.md#limits).
+
+</details>
+
+<details>
+<summary>Comm messages get lost</summary>
+
+Listen for `'comm'` before you run the code that opens the comm, and register the target in R first. Comms work in R sessions only: see [Comms](guides/comms.md).
+
+</details>
+
+<details>
+<summary><code>Waiting for … sessions using … to end before replacing it</code></summary>
+
+Those sessions have the package loaded. End or restart them, or pass `whenInUse: 'defer'` to be told instead of waiting: see [Installing packages](guides/packages.md#when-a-session-is-using-the-package).
+
+</details>
+
+## Crashes
+
+<details>
+<summary><code>kernel process exited unexpectedly</code></summary>
+
+The kernel crashed, most often in a package's compiled code. Bring the session back, under the same id but without its variables:
+
+```js
+await session.restart();
+```
+
+`STATUS_ACCESS_VIOLATION` and other codes in the message say how it ended.
+
+</details>
+
+<details>
+<summary><code>heartbeat gave up waiting for a response</code></summary>
+
+The kernel is running but has not answered for a minute. It is stuck, not busy: a busy kernel still answers. `restart()` it.
+
+</details>
+
+<details>
+<summary><code>The session's kernel has ended</code></summary>
+
+The kernel crashed earlier, and you sent it more code. `restart()` the session, or make a new one.
+
+</details>
+
+<details>
+<summary><code>WebSocket connection to the supervisor closed unexpectedly</code></summary>
+
+Themisto itself has ended, and its sessions with it. Make a new `SessionManager`.
+
+</details>
+
+<details>
+<summary><code>Cannot restart session …: it was already stopped</code></summary>
+
+`stop()` is for good. Create a new session.
+
+</details>
+
+<details>
+<summary><code>elara</code> or <code>carpo</code> is still running after I killed Node</summary>
+
+They end with Themisto, so Themisto is still there. End the `themisto` process.
+
+</details>
+
+## Calling Themisto yourself
+
+<details>
+<summary><code>401 missing or wrong access token</code>, or close code 4401</summary>
+
+Send the token: `Authorization: Bearer <token>`, or `?token=` for a WebSocket. See [Access](protocol.md#access).
+
+</details>
+
+<details>
+<summary><code>403 requests from web pages are not accepted</code>, or close code 4403</summary>
+
+Browsers are refused unless you allow the page, with [`--allow-origin`](guides/server.md#web-pages).
+
+</details>
+
+## Still stuck?
+
+If a build fails, see [Building from source](building.md#if-the-build-fails). For anything else, [open an issue](https://github.com/damurka/jovian/issues) with the message, your system, and what the kernel printed with `JOVIAN_LOG_LEVEL=debug`.

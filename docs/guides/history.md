@@ -1,58 +1,90 @@
 # History
 
-There are two different records of what a session has run. They answer different questions.
+A session remembers what it ran and what came of it. Use that to show a transcript again after a reload, or to keep a record on disk.
 
-| | `session.getHistory()` | `session.queryKernelHistory()` |
-|---|---|---|
-| Kept by | the supervisor; the `Session` object has a copy | the kernel (`InMemoryHistoryManager`) |
-| Contains | code **and every message it produced** (output, errors, plots) | input code only (the kernel does not record output; `output: true` returns empty strings) |
-| Covers | every client's `execute()`, also before this one attached (not what a Jupyter client runs) | everything the kernel ran, from any client, since the kernel started |
-| Survives `restart()` | yes | no — a new kernel starts empty |
-| Survives the client process | as long as the session | as long as the kernel process |
-| Limit | latest 200 executions; per execution, the newest ~500 000 bytes of stdout/stderr (`entry.truncated`) | the kernel's in-memory list |
-| Cost | free (a local array, fetched once by `attachSession()`) | a round trip to the kernel; queued behind a running execution |
+## Show what was run
 
-## `getHistory()`
+```js
+import { SessionManager } from '@damurka/jovian';
 
-```typescript
-await session.execute('1 + 1');
+const manager = new SessionManager();
+const session = await manager.createSession({ kernelType: 'r' });
+session.on('error', () => {});
+await session.execute('x <- 1:10');
+await session.execute('mean(x)');
+
 for (const entry of session.getHistory()) {
-    console.log(entry.executionCount, entry.code, entry.messages.map((m) => m.msgType));
+    console.log(`[${entry.executionCount}] ${entry.code}`);
+    for (const message of entry.messages) {
+        if (message.msgType === 'execute_result') console.log(message.content.data['text/plain']);
+    }
 }
+
+await manager.stopAll();
 ```
 
-Entries are built from the kernel's own `execute_input` message, so they reflect exactly what ran; a silent execution (`silent: true`) publishes no `execute_input` and is not recorded. The messages are those of `ExecutionResult.output`, plus the trailing `status` and `execute_reply` messages. It is the live array — copy it if you need a snapshot. The playground uses it to rebuild a transcript after a browser refresh.
+```text
+[1] x <- 1:10
+[2] mean(x)
+[1] 5.5
+```
 
-**Output is bounded.** A cell that prints millions of lines (`for (i in 1:5e6) print(i)`) would otherwise make `getHistory()` — and anything that serializes it — hold and ship hundreds of megabytes. Per entry, only the newest ~500 000 bytes of stream messages are kept: older `stream` messages are dropped and `entry.truncated` is set to `true`. Results, display data and errors are never dropped. (`ExecutionResult.output` from `execute()` itself is not bounded.)
+`getHistory()` returns at once. Each entry has the `code` and all its `messages`: text, results, plots and errors. It also has what other clients of the session ran, and it survives a `restart()`.
+
+**What is kept**
+
+- The latest 200 executions.
+- Of the text that one prints, the newest 500 000 bytes or so. `entry.truncated` tells you when some is missing.
+- Not what you ran with `silent: true`.
+
+The list is live. Copy it if you need it as it is now.
 
 ## On disk
 
-`getHistory()` ends with its session. To keep it longer, give the supervisor a folder:
+Normally the history goes when the session does. Give a folder to keep it:
 
-```typescript
-const manager = new SessionManager({ history: { folder: 'history', days: 30 } });   // themisto --history-dir history --history-days 30
-// later, in this process or another
-for (const { sessionId, workingDirectory, lastUsed } of await manager.savedHistories()) {
-    const entries = await manager.savedHistory(sessionId);                          // as getHistory() has them
+```js
+const manager = new SessionManager({ history: { folder: 'history', days: 30 } });
+```
+
+Read it back at any time, also from another program:
+
+```js
+for (const { sessionId, lastUsed } of await manager.savedHistories()) {
+    const entries = await manager.savedHistory(sessionId);    // as getHistory() gives them
+    console.log(sessionId, entries.length, 'executions');
 }
 ```
 
-Each session has one file, `<session id>.jsonl`, written as executions end, with the same limits as `getHistory()`. It is removed `days` after it was last written (default 30). Code and output are in it as they were, passwords someone printed included: on Linux and macOS the files are readable by you alone; on Windows they have the folder's permissions.
+Each session has one file, `<session id>.jsonl`. It is removed `days` after it was last written: 30, unless you say otherwise. For a Themisto that you start yourself, the options are `--history-dir` and `--history-days`.
 
-## `queryKernelHistory()`
+> [!WARNING]
+> Code and output are written as they are, **with any password that was printed**. On Linux and macOS only you can read the files. On Windows they have the permissions of the folder.
 
-```typescript
-const last = await session.queryKernelHistory({ n: 20 });      // [[0, 1, '1 + 1'], [0, 2, 'x <- 3'], …]
-const found = await session.queryKernelHistory({ histAccessType: 'search', pattern: '*mean*', unique: true });
-const some = await session.queryKernelHistory({ histAccessType: 'range', session: 0, start: 1, stop: 5 });
+## Search the code
+
+The kernel keeps a list of its own, with the code only. It can be searched:
+
+```js
+await session.queryKernelHistory({ n: 20 });                                          // the latest 20
+await session.queryKernelHistory({ histAccessType: 'search', pattern: '*mean*' });    // with "mean" in it
+await session.queryKernelHistory({ histAccessType: 'range', start: 1, stop: 5 });     // 1 up to 5
 ```
 
-Each entry is `[session, lineNumber, input]` (`session` is always `0`; `lineNumber` is the execution count). Access types:
+Each entry is `[session, number, code]`, such as `[0, 2, 'mean(x)']`. The first is always `0`.
 
-| `histAccessType` | Fields | Kernel-side defaults (if you send nothing) |
+| Option | With | Default |
 |---|---|---|
-| `'tail'` (Jovian's default) | `n`, `raw`, `output` | `n`: the library sends **100**; the kernel's own default is 10 |
-| `'search'` | `pattern` (glob: `*`, `?`), `n`, `unique`, `raw`, `output` | pattern `*`, `n` 10, `unique` false |
-| `'range'` | `session`, `start`, `stop`, `raw`, `output` | session 0, start 1, stop 10 |
+| `n` | `tail`, `search` | 100 from Jovian, 10 in the kernel itself |
+| `pattern` | `search` | `*`. Use `*` and `?` as wildcards |
+| `unique` | `search` | `false` |
+| `start`, `stop` | `range` | 1 and 10 |
 
-Only `store_history: true` (the default), non-silent executions are stored. An `execute()` that failed is stored too.
+## Which one?
+
+| | `getHistory()` | `queryKernelHistory()` |
+|---|---|---|
+| Has | Code and output | Code only |
+| After a `restart()` | Still there | Empty |
+| While code runs | Answers at once | Waits for it |
+| Code run by a Jupyter client | No | Yes |

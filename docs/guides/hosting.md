@@ -1,68 +1,123 @@
 # Hosting Shiny apps
 
-Themisto can serve Shiny apps to visitors. It passes their requests and WebSockets on to R processes that it starts, watches and stops:
+Put your Shiny apps in a folder, and Themisto serves them. It starts an app's R when someone visits, watches it, and starts it again if it fails.
 
-```bash
-THEMISTO_PASSWORD_HASH='scrypt$…' themisto --port 8899 --apps ~/apps
+```mermaid
+flowchart LR
+    v1["Visitors"] --> T["Themisto"]
+    T -->|"/apps/sales/"| a["R: sales"]
+    T -->|"/apps/survey/"| b["R: survey"]
 ```
 
-Every subfolder of `~/apps` with an `app.R` or `server.R` is an app, at `http://127.0.0.1:8899/apps/<folder>/`. `/` lists them. Apps you add or remove are noticed within a few seconds. A folder that has an `app.R` itself is one app. For other machines, put an HTTPS proxy in front, as [Themisto as a server](server.md#from-other-machines) describes.
+## Serve your first app
 
-R has to have `shiny`; nothing is installed for an app.
+**1. Make a folder with an app in it.** The app is a folder with an `app.R` (or `server.R`), such as `apps/hello/app.R`:
 
-## Who gets in
+```r
+library(shiny)
+shinyApp(
+    fluidPage(sliderInput("n", "How many?", 1, 100, 50), plotOutput("plot")),
+    function(input, output) output$plot <- renderPlot(hist(rnorm(input$n)))
+)
+```
 
-Visitors log in with the password or the token, unless an app is `public`. **A login is good for the apps, and nothing else.** An app's pages come from the same address as Themisto's API, and that API runs code, so with `--apps` the API takes only the token itself, in the request: a visitor who logged in with the password can't reach it, and neither can a script in an app's page. Give visitors the password, and keep the token to yourself.
+R needs the `shiny` package. Jovian installs nothing for your apps.
 
-Apps are not kept apart from one another. They all run as the user Themisto runs as, and can read what that user can; and because they share an address, a page of one app can make requests to another in its visitor's name. Host together only apps you trust alike.
+**2. Choose a password** for your visitors. Type it when asked, and copy the line it prints:
 
-## Definitions
+```bash
+themisto --hash-password
+```
 
-For more than the defaults, `--apps` takes a JSON file:
+**3. Start Themisto** with that line as the password:
+
+```bash
+THEMISTO_PASSWORD_HASH='scrypt$…' themisto --port 8899 --apps apps
+```
+
+**4. Open** `http://127.0.0.1:8899/apps/hello/` and log in. `http://127.0.0.1:8899/` lists all your apps.
+
+Add another folder, and it is served within a few seconds.
+
+`themisto` is in the npm package for your system: `node_modules/@damurka/jovian-<os>-<cpu>/bin`.
+
+## Change an app
+
+Edit its files, then make or touch a file `restart.txt` in its folder. The app starts anew, and its visitors are disconnected.
+
+## Let people in from other computers
+
+Put a web server that does HTTPS in front, as [Themisto as a server](server.md#from-other-machines) shows.
+
+> [!IMPORTANT]
+> Give visitors the password, never the token. With the password they can use the apps and nothing else. The token can run any code.
+
+An app that is [`public`](#give-each-app-its-own-settings) needs no login.
+
+## Give each app its own settings
+
+Pass a JSON file instead of a folder:
 
 ```json
 {
     "sales": { "appDir": "sales", "processes": 3, "minProcesses": 1 },
-    "map": { "appDir": "/srv/map", "public": true, "rLibs": "/srv/map/library", "env": { "MAP_KEY": "…" } }
+    "map": { "appDir": "/srv/map", "public": true, "env": { "MAP_KEY": "…" } }
 }
 ```
 
-| Field | Default | Meaning |
+```bash
+themisto --port 8899 --apps apps.json
+```
+
+| Setting | Default | |
 |---|---|---|
-| `appDir` | | The app's folder; a relative one is from the file's. |
-| `public` | `false` | Visitors need not log in. |
-| `processes` | 1 | How many R processes the app may have. |
-| `minProcesses` | 0 | How many it has even with no visitor, so that the first need not wait. |
-| `connectionsPerProcess` | 20 | With this many visitors on a process, those who come next get another, if `processes` allows. |
-| `idleMinutes` | 10 | A process nobody visits is stopped after this long; 0: never. |
-| `startSeconds` | 60 | How long it may take to start. |
-| `env` | | Environment variables for its processes. |
-| `rHome`, `rLibs`, `workingDirectory`, `limits`, … | | As for [a session](../protocol.md#post-sessions--create). The working directory is the app's folder, so an `.Rprofile` there (renv's) is read. |
+| `appDir` | | The app's folder. A relative one starts from this file |
+| `public` | `false` | No login needed |
+| `processes` | 1 | How many R processes the app may have |
+| `minProcesses` | 0 | How many it always has, so that the first visitor need not wait |
+| `connectionsPerProcess` | 20 | With this many visitors on one process, the next get another |
+| `idleMinutes` | 10 | An unused process stops after this. 0: never |
+| `startSeconds` | 60 | How long the app may take to start |
+| `env` | | Environment variables |
+| `rHome`, `rLibs`, `limits`, … | | As for [a session](../protocol.md#post-sessions--create) |
 
-The file is read once, at the start. The names are letters, digits, `-`, `_` and `.`.
+The file is read when Themisto starts. Names may have letters, digits, `-`, `_` and `.`.
 
-## What Themisto does
+## If an app is slow
 
-- **Starts** an app's process on the first visit, which waits for it, and another when all are full. R does one thing at a time, so a visitor's long calculation holds up those on the same process: more `processes` is what helps.
-- **Keeps a visitor on one process**, with a cookie (`themisto-app-<name>`): a Shiny session lives in one R.
-- **Starts it again** when it ends under its visitors. Shiny's own page then says that it was disconnected; what the visitor had entered is lost. An app that keeps failing is tried after 1 second, 2, 4, up to a minute, and visitors meanwhile get a 503.
-- **Stops** idle ones, letting `onStop()` run.
+R does one thing at a time. One visitor's long calculation holds up everyone on the same process. Raise `processes`.
 
-An app sees itself at `/`, with the usual `X-Forwarded-*` headers. Relative addresses in its pages work, as they do behind any proxy; ones that start with `/` don't. The token and Themisto's cookies are not passed on to it.
+If only the first visit is slow, R is starting. Set `minProcesses` to 1.
 
-## Looking after them
+## If an app fails
 
-An app's process is a session like any other: `GET /sessions` lists it (with `app`), `GET /sessions/<id>/history` has what it printed, and the memory limit holds for it. Besides (with the token):
+Ask Themisto. The answer has the `error` and the end of the app's `log`:
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8899/hosting/apps/hello
+```
+
+Visitors never see these. While the app is down they get a 503 page, and Themisto tries again after 1 second, then 2, 4, up to a minute. What a visitor had typed in is lost.
 
 | Request | |
 |---|---|
-| `GET /hosting/apps`, `GET /hosting/apps/<name>` | Its processes (`state`, `sessionId`, `port`, `connections`) and `lastEnd`: when one last ended by itself, the `error`, and the end of its `log`. Visitors are never shown those. |
-| `POST /hosting/apps/<name>/restart` | Starts it anew, after a change to its files. Touching a file `restart.txt` in its folder does the same. Visitors are disconnected. |
-| `PUT /hosting/apps/<name>` | Adds or replaces an app; the body is a definition. Until Themisto stops: the file is not changed. |
-| `DELETE /hosting/apps/<name>` | Stops it and serves it no longer. One that came from a folder comes back unless its folder goes too. |
+| `GET /hosting/apps` | All apps, with their processes |
+| `GET /hosting/apps/<name>` | One app, and how it last ended: `lastEnd` |
+| `POST /hosting/apps/<name>/restart` | Starts it anew |
+| `PUT /hosting/apps/<name>` | Adds or replaces one until Themisto stops. Send its settings |
+| `DELETE /hosting/apps/<name>` | Stops it. One from a folder comes back while its folder is there |
 
-In JavaScript: `new SessionManager({ apps: 'apps' })` and `manager.request('GET', '/hosting/apps')`.
+## From JavaScript
 
-## What it is not
+```js
+const manager = new SessionManager({ apps: 'apps' });
+const apps = await manager.request('GET', '/hosting/apps');
+```
 
-There are no users with rights of their own, no list of who may see which app, no upload of apps, no usage statistics, and one machine. Shiny Server, Posit Connect and ShinyProxy have some of these.
+## Good to know
+
+- **Apps are not kept apart.** All run as the same user, can read that user's files, and share one address. Host together only apps you trust alike.
+- **Links in an app** must be relative. An address that starts with `/` goes to Themisto, not to the app.
+- **A visitor stays on one process**, by a cookie. When the process is stopped for being idle, `onStop()` runs.
+- **An `.Rprofile`** in the app's folder is read, so renv works.
+- **Not included:** accounts for each person, who may see which app, uploading apps, usage statistics, and several machines. Shiny Server, Posit Connect and ShinyProxy have some of these.

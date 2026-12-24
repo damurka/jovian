@@ -1,0 +1,17 @@
+{
+    "name": "jovian-docs-site",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "build": "node build.mjs",
+        "preview": "node preview.mjs"
+    },
+    "devDependencies": {
+        "@damurka/docly": "0.3.0",
+        "@fontsource-variable/bricolage-grotesque": "5.3.2",
+        "@fontsource-variable/jetbrains-mono": "5.3.1",
+        "@fontsource-variable/source-sans-3": "5.3.2",
+        "mermaid": "13.0.0",
+        "typescript": "npm:@typescript/typescript6@6.0.2"
+    }
+}

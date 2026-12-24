@@ -5,10 +5,11 @@ Versions come from tags (`docs/releasing.md`); the newest is first.
 
 ## Unreleased
 
-- **Several clients can share a kernel.** Everyone connected to a session sees its output; a reply goes to whoever asked. Output while nobody is connected is kept (up to 64 MB) and given to the next client, where it used to be lost. A restart or stop by one client is told to the others: `Session` emits `'restarted'` or `'exit'`.
+- **The documentation is a site**, <https://damurka.github.io/jovian/>, with search and a reference of everything the package exports. "Getting started" begins with `npm install`, and "Troubleshooting" finds the fix for an error you paste.
+- **Several clients can share a kernel.** All see its output, and a reply goes to whoever asked. Output while nobody is connected is kept, up to 64 MB, for the next client. A restart or stop by one is told to the others: `Session` emits `'restarted'` or `'exit'`.
 - **Kernels by name:** `createSession({ kernelName: 'python3' })` starts any installed Jupyter kernel; the supervisor finds and reads its `kernel.json`. Elara is optional: the supervisor starts without it.
-- **Themisto finds R, Python and Stata itself**, so a client in any language can leave out `rHome`, `pythonHome`, `stataHome` or `arkPath`, or ask what is installed: `GET /runtimes/r`, or `themisto --find r`. `listRInstallations()`, `findRuntime()` and the others are as before, and now ask Themisto, so they need its executable to be there. `jovian-r`, `jovian-python` and `jovian-stata` are offered by the same search.
-- **The supervisor does what the library did**, so a client in any language has it: the queue of what is to run, with timeouts and interrupts, the history of what ran, variables, tables and Stata's data, `session.r`'s calls, starting Shiny apps, completion and help while R is busy, and installing R and Python packages ([Protocol](docs/protocol.md)). [A wrapper in another language](docs/guides/writing-a-wrapper.md) says what is left for one to do; there is a small one in Python. In JavaScript every function is called as before. What differs:
+- **Themisto finds R, Python and Stata itself.** A client in any language can leave out `rHome` and the like, or ask what is installed: `GET /runtimes/r`, or `themisto --find r`. `listRInstallations()`, `findRuntime()` and the others now ask Themisto, so its program has to be there.
+- **The supervisor does what the library did**, so a client in any language has it: the queue with timeouts and interrupts, history, variables, tables, Stata's data and `session.r`'s calls. It also starts Shiny apps, installs packages, and answers completion and help while R is busy. See the [protocol](docs/protocol.md) and [writing a wrapper](docs/guides/writing-a-wrapper.md). In JavaScript, every function is called as before. What differs:
   - An install waits for every session of the supervisor that uses the packages, also one that another process started, not only for the manager's own.
   - R and pip run with the environment variables the supervisor was started with, not the ones `process.env` has at the time of the install.
   - `ensurePythonEnvironment()` and `ensurePythonPackages()` by themselves now need Themisto's executable.
@@ -22,7 +23,7 @@ Versions come from tags (`docs/releasing.md`); the newest is first.
 - A Python installation in a folder itself named `python` (`/opt/python`) is recognised when it is `$PYTHONHOME` or chosen.
 - **Themisto can be a server** ([guide](docs/guides/server.md)), when asked to: everything on one port, for browsers (`--allow-origin`), people (a login page, with a password or the token) and other machines (behind an HTTPS proxy). The default is as locked down as before.
 - **The Jupyter Server API** (`--jupyter`): kernels, sessions, files, for clients of a Jupyter Server.
-- **Hosting Shiny apps** (`--apps`, [guide](docs/guides/hosting.md)): Themisto serves a folder of apps to visitors, with its login or without, starts each on the first visit, starts more R processes for a busy one if allowed, starts it again when it ends under its visitors, and stops it when nobody is left.
+- **Hosting Shiny apps** (`--apps`, [guide](docs/guides/hosting.md)). Themisto serves a folder of apps to visitors, with its login or without. It starts an app at the first visit, adds R processes for a busy one if allowed, and stops it when nobody is left. One that ends under its visitors is started again.
 - **Code over plain HTTP, and background jobs:** `POST /sessions/:id/execute` answers with all that came of it, or line by line; `POST /sessions/:id/jobs`, `session.submit()` in JavaScript, runs it with nobody waiting ([Protocol](docs/protocol.md#post-sessionsidexecute-and-jobs)).
 - **Limits** on a session's memory and on how long an execution may run, and on the sessions of a user (`limits`, `--max-memory-mb`, `--max-running-seconds`, `--max-sessions`). None by default.
 - **Kernels kept warm** (`warmKernels`, `--warm-kernels`): a session like an earlier one is there at once, its first cell included. Off by default.
@@ -30,7 +31,7 @@ Versions come from tags (`docs/releasing.md`); the newest is first.
 - **The list of variables is remembered** until something runs, so asking again costs the kernel nothing.
 - **JupyterHub** (`--jupyterhub`): Themisto as a hub user's server, with the hub's login.
 - **An installed kernel (`kernelName`, `kernelType: 'jupyter'`) that asks for input in its first cells is heard.** About one new session in four could wait for ever at `readline()` or `input()`. A session is now ready once the kernel can reach it, up to 30 seconds, instead of half a second after it was started.
-- An installed kernel that ends while it starts, as when another program took one of the ports chosen for it, is started again on other ports, twice at most. If it still ends, creating the session is an error that says so, instead of a session with a dead kernel. That holds too when what took the port is another kernel: a new one is ready once it has answered, itself.
+- An installed kernel that ends while it starts is tried again on other ports, up to twice. If it still ends, creating the session fails and says why. It used to give a session with a dead kernel.
 - With many sessions starting at once, one could stay without an answer from its kernel, and then not be stopped: looking for a free port could cut another session's connection for good. It no longer can, and nothing waits for ever on a connection that is lost.
 - A client that is gone or stuck, and never answers when its session ends, no longer keeps memory and threads of the supervisor's for minutes.
 - A request whose JSON has a field of the wrong type is answered with 400 and the reason, not an empty 500.
@@ -39,10 +40,10 @@ Versions come from tags (`docs/releasing.md`); the newest is first.
   - Output faster than anyone reads it: it filled the memory. The kernel now waits.
   - An installed kernel (ipykernel) that prints very fast sends all of it in one message, of hundreds of megabytes, and does not wait. Of text sent in one piece larger than 32 MB, the first and the last 16 MB are passed on, with a line between them that says how much was left out.
   - More sessions than there may be open files or processes: one more is refused, and the others go on. Themisto also raises its own limit of open files.
-  - R: text or variable names that are not valid UTF-8; `options(prompt = )` and `options(echo = FALSE)`; code that keeps asking for input where there is none, such as `menu()`; a `print()` of the user's own, which broke the list of variables; a native crash, after which R asked what to do for ever.
+  - R: text or names that are not valid UTF-8; `options(prompt = )` and `options(echo = FALSE)`; code that asks for input where there is none, such as `menu()`. A `print()` of the user's own broke the list of variables. After a native crash, R asked what to do for ever.
   - On Linux and macOS, `parallel::mclapply()` with output, `multiprocessing` and `os.fork()`: what children print is now part of the cell. A child that ended while the kernel was waiting for its next cell could end the kernel.
   - Python: text with lone surrogates.
-  - On Linux and macOS, a kernel is no longer in Themisto's process group, nor at its terminal: `kill 0` in a cell ended the server, and `getpass.getpass()` stopped it when it was started from a terminal.
+  - On Linux and macOS, a kernel is no longer in Themisto's process group or at its terminal. `kill 0` in a cell ended the server, and `getpass.getpass()` stopped it.
 - Python's `getpass.getpass()` asks the client, as `input()` does, with `password: true`.
 - **In containers**, Themisto started by its name alone finds its kernels, needs no `--init`, and is not the one Linux ends when memory runs out ([guide](docs/guides/server.md#in-a-container)).
 - `GET /api` of the Jupyter Server API needs no token, as Jupyter's own does not: for health checks.
@@ -57,18 +58,18 @@ Versions come from tags (`docs/releasing.md`); the newest is first.
 - A restarting session stays listed, instead of being gone for a moment.
 - **Stopping a session takes about 30 ms instead of 115:** the supervisor notices at once that the kernel has ended, and its heartbeat no longer sleeps through being told to stop.
 - **`createShiny()` returns about 100 ms sooner** (about 160 ms, now 55, with shiny loaded): the supervisor sees at once whether the app takes connections yet.
-- A process that ends with `process.exit()` right after `stop()` or `stopAll()` no longer aborts on Windows (`Assertion failed: !(handle->flags & UV_HANDLE_CLOSING)`), a fault of Node's that `fetch()` could set off: the library no longer uses it.
+- On Windows, `process.exit()` right after `stop()` or `stopAll()` no longer aborts with `Assertion failed: !(handle->flags & UV_HANDLE_CLOSING)`. That was a fault of Node's that `fetch()` could set off. The library no longer uses it.
 - **An `execute()` the supervisor cannot send rejects at once**, with the reason: the session is gone (`session not found`), or an option has the wrong type (`invalid execute frame: …`). It used to wait out its timeout, or forever with `timeout: 0`, holding up every cell queued behind it.
 
 ## 0.2.11 (6 October 2026)
 
-- **`session.r` and `session.stata`** carry what only that kernel can do: `r.listPackages()`, `r.installPackages()`, `r.helpServer()`, `r.createShiny()` and the rest for an R session, `stata.dataset()` and `stata.data()` for a Stata session; `undefined` for any other kernel, so the type says what a session can do. The old names on `Session` (`session.listPackages()`, `session.stataDataset()`, `session.createShiny()`, ...) are gone: DataSuite, which pins its Jovian, moves to the new ones when it takes this version.
+- **`session.r` and `session.stata`** have what only that kernel can do, such as `r.listPackages()`, `r.createShiny()` and `stata.dataset()`. They are `undefined` for other kernels. The old names on `Session`, such as `session.listPackages()`, are gone.
 - **A kernel's registration is verified and matched to its launch.** The supervisor takes a registration only when its signature checks and it is the launch's own (`--registration-id`); any other is refused and that kernel ends. Nothing on the machine can name a session's ports but its kernel.
-- **Large replies arrive 2 to 8 times sooner:** the supervisor no longer compresses WebSocket messages for a client on the same machine (a 4 MB page took 740 ms, now 190), and Stata's dataset answers are assembled at once (describing 2,000 variables: 185 ms, now 22).
-- **Large output and replies pass through the supervisor untouched:** a message of 64 KB or more goes to the client as the text the kernel sent, instead of being parsed and written again (a 10 MB write: 200 ms, now 125; it was the one measure where Positron's supervisor was ahead). Text that is not one line of valid UTF-8 is still parsed as before.
+- **Large replies arrive 2 to 8 times sooner.** The supervisor no longer compresses messages on the same machine: a 4 MB page took 740 ms, now 190. Stata's answers are put together at once: 2,000 variables took 185 ms, now 22.
+- **Large messages pass through the supervisor untouched.** From 64 KB, a message goes on as the kernel sent it. It used to be parsed and written again. A 10 MB write took 200 ms, now 125.
 - **A session is ready when its output is heard:** the supervisor waits for the kernel's `iopub_welcome` instead of 50 ms, so the first cell's output cannot be published before it listens.
-- **Stopping and ending:** a kernel's last output is relayed, not dropped; a child process the kernel left behind (R's `system()`) no longer holds up its end; a kernel that answered `shutdown_request` and is ending on its own is given up to 12 s (2 s, as before, for one that is stuck).
-- **The next cell waits for the interrupt** of a timed-out one, so the interrupt cannot land on it. `createShiny()` tries another port when its own choice was taken. `detach()` stops the manager's own packages and helper sessions. Two processes starting a persistent supervisor at once share one.
+- **Stopping and ending.** A kernel's last output is passed on. A process it left behind (R's `system()`) no longer holds up its end. A kernel that is ending on its own gets up to 12 s, and one that is stuck 2 s, as before.
+- **The next cell waits for the interrupt** of a timed-out one, so it can't be hit by it. `createShiny()` tries another port when its own was taken. `detach()` stops the manager's own packages and helper sessions. Two processes that start a persistent supervisor at once share one.
 - Nothing a kernel publishes is dropped on its way out: the first messages of a request handled right after the session became ready could be (the kernel's internal PUB/SUB hop, now PUSH/PULL).
 - The R debugger no longer writes to freed memory when a request timed out while R was stopped at a breakpoint.
 - hera has tests of its own (`npm run test:hera`), run in CI on every platform and R version.
@@ -76,8 +77,8 @@ Versions come from tags (`docs/releasing.md`); the newest is first.
 
 ## 0.2.10 (4 October 2026)
 
-- **Sessions always start.** The kernels and the supervisor bind their ports and report them, instead of probing ports first and binding them later; about one session in 400 on a busy machine used to come up with a channel that never answered. A kernel started from a connection file (Jupyter, Kallichore) binds exactly the ports it was given, or exits with `cannot bind`.
-- **Installs can't be cut off or doubled.** The packages session stays in use for as long as an install lasts (it was stopped five minutes after the install *began*); the library lock is refreshed by its holder and taken over only when the holder is gone; a session being started counts as using its library; helper R processes are stopped before packages are replaced.
+- **Sessions always start.** The kernels and the supervisor take their ports and report them, instead of looking for free ones first. On a busy machine, about one session in 400 had a channel that never answered. A kernel started from a connection file takes exactly those ports, or exits with `cannot bind`.
+- **Installs can't be cut off or doubled.** The packages session stays for as long as an install lasts. The library's lock is taken over only when its holder is gone. A session being started counts as using its library. Helper R processes are stopped before packages are replaced.
 - **A kernel that ended is known as ended:** `isStopped` is true, `execute()` rejects at once, and installs no longer wait for it.
 - `loadedRPackages()` answers at once and never interrupts a running cell.
 - The playground has a Packages tab; a guide for running the kernels from JupyterLab, `jupyter console` and `jupyter_client` (`docs/guides/jupyter.md`).

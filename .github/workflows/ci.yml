@@ -64,6 +64,10 @@ jobs:
       - name: Unit tests
         run: npm run test:unit
 
+      # Fails on a link that leads nowhere, a page of docs/ with no place in site/nav.mjs, an export with no page
+      - name: The documentation site (build, links)
+        run: npm run build:site
+
       - name: Upload the library
         uses: actions/upload-artifact@v7
         with:

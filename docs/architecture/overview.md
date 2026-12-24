@@ -1,224 +1,262 @@
 # Jovian Architecture Overview
 
-Jovian runs language kernels as supervised Jupyter kernels that a Node.js or Electron process can drive. It ships three kernels — R (**Elara**), Python (**Carpo**) and Stata (**Callisto**) — selected per session with `EngineOptions.kernelType` (`'r'` | `'python'` | `'stata'`, default `'r'`).
+Read this before you change how Jovian works inside. After it you know which program does what, on which thread, and where to look in the code.
+
+```mermaid
+flowchart TB
+    app["<b>Your application</b><br/>SessionManager, Session"]
+    themisto["<b>Themisto</b><br/>queue, history and clients of each session"]
+    elara["<b>Elara</b><br/>R"]
+    carpo["<b>Carpo</b><br/>Python"]
+    callisto["<b>Callisto</b><br/>Stata"]
+    app <-->|"HTTP, and a WebSocket for each session"| themisto
+    themisto <-->|"ZeroMQ"| elara
+    themisto <-->|"ZeroMQ"| carpo
+    themisto <-->|"ZeroMQ"| callisto
+```
+
+**Every session is a process of its own.** So a crash in R can't take your application down, and a session in a long call holds up no other. Your application needs no native module either: only Themisto speaks ZeroMQ.
 
 ## Components
 
 The parts are named after moons of Jupiter:
 
-| Name | Role | Where |
+| Name | Is | In |
 |---|---|---|
-| **Jovian** | The umbrella product and npm package (`@damurka/jovian`): a TypeScript client over the native binaries below | `lib/` |
-| **Adrastea** | Language-neutral Jupyter kernel framework: wire protocol, ZMQ transport, kernel request loop, the abstract interpreter interface (`adrastea::`). Built as a **static library** shared by Elara, Carpo and Themisto | `native/src/adrastea`, `native/include/adrastea` |
-| **Elara** | The R kernel: embeds R on top of Adrastea, loading R's shared library at runtime (`elara::`, the `elara` executable). It carries **hera**, its own R code (execution, rich output, completion, inspection, comms), built in by `cmake/EmbedHera.cmake` and loaded into one locked environment on the search path, `tools:jovian`, every name dot-named (`.jv.*`, `.elara.*`), as Ark's `tools:positron`: nothing is installed into R, and nothing masks a package's function | `native/src/elara`, `packages/hera` |
-| **Carpo** | The Python kernel: embeds CPython on top of Adrastea the same way (`carpo::`, the `carpo` executable) | `native/src/carpo` |
-| **Callisto** | The Stata kernel: embeds Stata 17+ through the shared library Stata ships for pystata (`callisto::`, the `callisto` executable) | `native/src/callisto` |
-| **Themisto** | The kernel supervisor: spawns and monitors one kernel process per session, speaks ZMQ to each, and re-exposes sessions over HTTP + WebSocket (`themisto::`, the `themisto` executable) | `native/src/themisto` |
+| **Jovian** | The whole, and the TypeScript library | `lib/` |
+| **Themisto** | The supervisor: starts and watches the kernels | `native/src/themisto` |
+| **Elara** | The R kernel. Its R code is `hera` | `native/src/elara`, `packages/hera` |
+| **Carpo** | The Python kernel | `native/src/carpo` |
+| **Callisto** | The Stata kernel | `native/src/callisto` |
+| **Adrastea** | What the kernels and Themisto share: messages, sockets, the loop that takes requests. A static library | `native/src/adrastea`, `native/include/adrastea` |
 
-There is no Node-API addon and no in-process engine. `lib/` talks to Themisto over plain HTTP (session lifecycle) and WebSocket (execute, requests, message streaming), and Themisto spawns one Elara or Carpo process per session. That is deliberate: a session blocked in a long call (a Shiny app, a long Python loop) cannot starve another, because they are different processes with different interpreters, and only Themisto ever links a native ZMQ binding — the process that embeds `lib/` (an Electron main process, a VS Code extension host) needs no native dependency at all.
+## Follow a cell
 
-## Process model
+What happens at `session.execute('1 + 1')`:
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│  Your Node.js / Electron process                            │
-│  lib/  SessionManager ─ Session ─ Comm                      │
-└───────────────┬──────────────────────────┬──────────────────┘
-      HTTP (create / stop / restart)   WebSocket, one per Session
-                │                          │        (127.0.0.1 only)
-┌───────────────┴──────────────────────────┴──────────────────┐
-│  themisto  (one per SessionManager, spawned on first session)│
-│  HttpApi · WsRelay · SessionRegistry                        │
-│  per session: KernelProcess, ClientZmq, poll thread,        │
-│               CellQueue, ExecutionHistory, SessionHub       │
-└───────┬─────────────────────────────────────────┬───────────┘
-        │ ZMQ: shell, control, stdin,             │ ZMQ (same, other session)
-        │      iopub, heartbeat (127.0.0.1)       │
-┌───────┴─────────────────┐              ┌────────┴─────────────────┐
-│ elara  (R session)      │              │ carpo  (Python session)  │
-│ Adrastea + RInterpreter │              │ Adrastea + PyInterpreter │
-└───────┬─────────────────┘              └────────┬─────────────────┘
-        │ R C API (dlopen / LoadLibrary)          │ Python C API (dynamic)
-   R + packages/hera                         CPython + bootstrap module
+```mermaid
+sequenceDiagram
+    participant S as Session
+    participant T as Themisto
+    participant K as Kernel
+    S->>T: execute { id, code, options }
+    Note over T: waits for its turn in the CellQueue
+    T->>K: execute_request
+    K-->>T: status busy, execute_input
+    K-->>T: stream, display_data, execute_result, error
+    T-->>S: message, for each of them
+    K-->>T: execute_reply, status idle
+    T-->>S: executed { id, status }
+    Note over S: execute() resolves
 ```
 
-- **Session = process.** `POST /sessions` makes Themisto spawn `elara` or `carpo` (whichever `kernelType` names), wait for it to register, and connect a ZMQ client to it.
-- **Registration handshake.** Themisto binds one registration `ROUTER` socket and passes its address, a shared HMAC key and an id for this launch on the kernel's command line (`--registration-ip`, `--registration-port`, `--key`, `--registration-id`). The kernel is given no ports: each of its five sockets binds a free one itself and keeps it, and the kernel then sends those port numbers and its id to the registration socket, signed with the key. Themisto takes a registration only when its signature checks and it names the launch being waited for; any other is refused (and its sender, told so, ends), so neither a stale kernel registering late nor another process on the machine can name a session's ports. Nothing is probed first and bound later, so no other process can take a port in between. The registration socket is bound the same way, and its port is the one kernels are told. Themisto waits up to 60 s, aborting early if the kernel process dies first.
-- **Authentication.** Every ZMQ message is signed (`hmac-sha256`) with that key; the key is shared by all kernels one Themisto spawns.
-- **Loopback only.** Themisto's HTTP and WebSocket servers bind `127.0.0.1` on OS-assigned ports; kernel ports are `127.0.0.1` too.
-- **Lifetime.** On Windows every kernel is assigned to a job object with `KILL_ON_JOB_CLOSE`, so kernels die with Themisto however Themisto exits. `SupervisorClient.kill()` (called by `SessionManager.stopAll()/killAll()` and an `exit` handler) ends Themisto.
+| Step | In the code |
+|---|---|
+| The queue | `CellQueue`, in Themisto. It sends the next cell after both the reply and `idle` |
+| Taking the request | `KernelCore::executeRequest`, on the kernel's main thread |
+| Running it | `.jv.call("execute", …)` in R, `__carpo_run()` in Python |
+| Events and the result | `MessageRouter` and `Session`, in `lib/` |
+
+## Starting a session
+
+`POST /sessions` starts the kernel's program. Then the two find each other:
+
+1. Themisto gives the kernel an address to report to, a key, and an id for this launch.
+2. The kernel opens five ports of its own, and reports them, signed with the key.
+3. Themisto checks the signature and the id, and connects.
+
+A kernel never lets go of a port once it has it, so no other program can take one in between. A report with a wrong signature or an old id is refused, so nothing else can pose as a kernel.
+
+Themisto waits up to 60 seconds, or until the process ends. The key signs every message after that (`hmac-sha256`). All of it stays on 127.0.0.1, unless you [open Themisto to others](../guides/server.md).
+
+On Windows, the kernels end with Themisto, however it ends: they are in one job object.
 
 ## Channels and threads
 
 ### Jupyter channels
 
-| Channel | ZMQ pattern (kernel side) | Used for |
-|---|---|---|
-| shell | ROUTER | `execute`, `complete`, `inspect`, `is_complete`, `kernel_info`, `history`, `comm_*` requests and their replies |
-| control | ROUTER | `interrupt_request`, `shutdown_request` and their replies |
-| stdin | ROUTER | `input_request` from the kernel, `input_reply` from the client |
-| iopub | XPUB, owned by a publisher thread (the main thread hands it messages over an in-process PUB) | `status`, `execute_input`, `stream`, `display_data`, `update_display_data`, `clear_output`, `execute_result`, `error`, kernel-initiated `comm_*` |
-| heartbeat | ROUTER (the supervisor's client uses REQ) | liveness pings |
+A kernel has five sockets, as every Jupyter kernel:
 
-Themisto's client side uses DEALER sockets for shell/control/stdin, a SUB for iopub and a REQ for the heartbeat. The three DEALERs share one explicit ZMQ routing id: the kernel addresses an `input_request` on the stdin ROUTER using the identity it captured from the *shell* message that started the execution, which only reaches the client if its stdin socket presents the same identity.
+| Channel | Carries |
+|---|---|
+| shell | Code to run, completion, help, history, comms, and the answers |
+| control | Interrupt and shutdown |
+| stdin | The kernel's questions, and your answers |
+| iopub | All output, and `status` |
+| heartbeat | Pings |
+
+<details>
+<summary>The kinds of ZeroMQ socket</summary>
+
+In the kernel, all are ROUTER sockets except iopub. That is an XPUB, owned by the publisher thread, which gets its messages over a PUB inside the process.
+
+In Themisto, shell, control and stdin are DEALERs, iopub is a SUB, and the heartbeat a REQ. The three DEALERs have one routing id: a kernel sends its questions to the id that sent the code.
+
+</details>
 
 ### Inside a kernel process (Elara / Carpo)
 
-| Thread | Job |
+| Thread | Does |
 |---|---|
-| **Main thread** | Runs the ZMQ poll loop (shell + control) **and** the interpreter: R, Python or Stata executes on the process's own main thread (R's C-stack-bounds detection assumes it; Python's `KeyboardInterrupt` is raised on the thread that initialised it). The loop polls in 20 ms slices; when a slice passes with no request it calls `Interpreter::idle()` -- Elara runs R's `later` event loop there, Carpo advances the session's asyncio loop. |
-| **Publisher** | Owns the iopub XPUB socket; the main thread hands it messages. |
-| **Heartbeat** | Answers ping/pong, on its own thread — so it keeps answering while the main thread is busy running code. |
-| **Control watcher** | Started lazily; alive for the kernel's lifetime but only *active* while code is executing (see below). |
-| **Busy-request thread** | Started on first use; answers the shell requests the interpreter can handle while code runs (`Interpreter::answersWhileBusy()`: Carpo's complete / inspect / is_complete, Callisto's is_complete), one at a time. |
+| **Main** | Takes requests **and** runs the language. When nothing is asked, it calls `Interpreter::idle()` about every 20 ms |
+| **Control watcher** | Listens for an interrupt while code runs |
+| **Busy requests** | Answers what can be answered while code runs (`Interpreter::answersWhileBusy()`) |
+| **Publisher** | Sends the output |
+| **Heartbeat** | Answers pings, so also while code runs |
+| **Stream flusher** | Sends printed text that is still held back |
 
-Because the interpreter runs on the same thread that reads sockets, a control message sent mid-execution would normally sit unread until the execution finished — useless for interrupt. The **control watcher** fixes that:
+R and Python insist on the main thread. So while code runs, nobody would read the sockets, and an interrupt would come too late. **That is what the control watcher is for:**
 
-- `KernelCore::executeRequest` brackets the interpreter call with `Server::beginExecution()` / `endExecution()`.
-- Between those calls, the watcher thread polls the control socket (every 5 ms). An `interrupt_request` is dispatched immediately, on the watcher thread: the interpreter's `interruptRequestImpl()` flags the interpreter (R: sets `R_interrupts_pending` on POSIX / `UserBreak` on Windows; Python: delivers a real SIGINT — `raise(SIGINT)` on Windows, `pthread_kill` of the interpreter thread on POSIX — after the bootstrap installed `signal.default_int_handler`), and replies on the control channel. Any *other* control message (a `shutdown_request`, say) is queued and delivered by the main loop after the execution ends, in order, exactly as before.
-- The watcher also reads the **shell** socket. A request the interpreter answers while busy is handed to the busy-request thread (not answered on the watcher, so an interrupt never waits behind it); any other shell message is queued and delivered by the main loop after the execution, in arrival order and before anything newer -- once one message has been queued, those behind it are queued too, so a client's replies stay in order. `stop_on_error` aborts the queued ones as it aborts those still in the socket. Requests answered this way publish their own `status` busy/idle pair (parented to themselves), as an interrupt does; clients that track state per request (this library does) stay `busy` until the execution's own idle.
-- Interrupting an idle kernel is a no-op — the flag is only set while an execution is actually running, so a stale break can never abort the *next* execution.
-- Locking: the control and shell `ROUTER`s are guarded by one recursive mutex (the interrupt handler, running on the watcher thread, replies through the same send path; the busy-request thread and the main thread both send on the shell socket, and the main loop holds the mutex for each 20 ms poll, which is why it polls in slices); iopub publishing is guarded by a mutex (the watcher publishes `status`/`interrupt` messages while the main thread streams output through the same publishing socket).
-- **Stream flusher.** `Interpreter::publishStream` coalesces stdout/stderr text (one message per ~50 ms or 16 KB) and lazily starts a small flusher thread that publishes stale buffered text while the interpreter is busy computing and not writing; everything else that is published (results, display data, errors, input prompts, the `execute_reply`) flushes the buffer first, so ordering is unchanged. Publishing from that thread goes through the same iopub mutex.
+- It is on only between `Server::beginExecution()` and `endExecution()`. An interrupt outside of these does nothing, so it can't hit the next cell.
+- It looks at the control socket every 5 ms, and passes an interrupt on at once: `R_interrupts_pending` or `UserBreak` for R, a real SIGINT for Python.
+- It reads the shell socket too. What can be answered now goes to the busy-requests thread. The rest waits, in order.
 
-`interruptRequestImpl()` therefore runs on a thread other than the interpreter's. Implementations must only do thread-safe things (see [cpp-usage.md](../cpp-usage.md)).
+`interruptRequestImpl()` is therefore called from another thread. [C++ usage](../cpp-usage.md#threads) says what is allowed there.
+
+**Locks:** one for the control and shell sockets, another for what goes out on iopub.
 
 ### Inside Themisto
 
-| Thread | Job |
+| Thread | Does |
 |---|---|
-| HTTP server | cpp-httplib listener (plus its worker threads) handling session create/list/get/delete/restart |
-| WebSocket server | ixwebsocket server threads, one connection per `Session` object on the client |
-| **Poll thread, one per session** | Every ~5 ms: checks whether the kernel OS process is still alive; drains the client's iopub queue and the shell, control and stdin channels; relays each message as a JSON frame to the attached WebSocket |
-| Client iopub / heartbeat threads | Inside each `ClientZmq`: receive iopub into a queue; run the heartbeat — a ping roughly every 100 ms, up to 20 s to wait for each answer, 3 retries. Every answer updates a `HeartbeatStatus` (round trip, age of the last pong, consecutive misses) that `sessionToJson()` publishes as the session's `heartbeat` |
-| Kernel output pump, one per kernel | Reads the kernel's stdout/stderr pipe and re-prints it on Themisto's stderr with an `[elara]` / `[carpo]` prefix |
+| HTTP server | Creates, lists, stops and restarts sessions |
+| WebSocket server | One connection for each client of a session |
+| **Poll, one for each session** | Every 5 ms: is the process alive? Takes what the kernel sent, and passes it on |
+| Output and heartbeat, for each session | Take in output, and send pings |
+| Pump, one for each kernel | Prints what the kernel writes to stdout and stderr, after `[elara]` or the like |
 
-Every operation targeting a session id (`sendExecute`, `sendRequest`, `stopSession`, `restartSession`, …) takes a per-id recursive mutex so a request that arrives mid-restart waits and then addresses whichever kernel is live afterwards. `DealerChannel` additionally serialises each DEALER socket (ZMQ sockets are not thread-safe, and the poll thread receives while HTTP/WS threads send); a "blocking" receive is a loop of short non-blocking attempts so it never starves a sender.
+- Each session has a lock. A request in the middle of a restart waits, and reaches the new kernel.
+- `DealerChannel` lets one thread at a time use a socket.
 
 ### Crash detection
 
-Two independent mechanisms, fastest first:
+| | Notices | After |
+|---|---|---|
+| **The process** | A kernel that died | A few milliseconds |
+| **The heartbeat** | A kernel that lives but is stuck | 60 to 80 seconds: three pings of 20 seconds |
 
-1. **OS liveness** — the poll thread checks the kernel's process handle every iteration (~5 ms). A kernel killed from outside (Task Manager, a segfault, `os._exit()`) is reported as `kernelExit` almost at once, with the exit code decoded when recognised (e.g. `STATUS_ACCESS_VIOLATION`). The final messages the kernel published are drained first.
-2. **Heartbeat** — for a kernel that is alive but stuck (deadlocked, in a native call): 3 missed pings at 20 s each ≈ 60–80 s, reported as `kernelExit` with a `heartbeat gave up waiting for a response` reason. The same channel doubles as a health readout: every answered ping records its round trip, exposed through `GET /sessions/:id` and `Session.status()`. Because the kernel replies from a dedicated thread, a kernel that is merely *busy* (a long cell) still answers — the heartbeat separates "busy" from "stuck".
+What the dead kernel still sent is passed on first. Then clients get `kernelExit`, with the exit code in words where it is known. A stop or restart that you asked for is not a crash: a flag is set first.
 
-A session whose stop/restart was *requested* sets an "expecting exit" flag first, so the orderly exit that follows is not reported as a crash.
-
-## Dynamic loading of R and Python
-
-Neither interpreter is linked at build time.
-
-- **R** (`native/src/elara/r/r_dynlib.{hpp,cpp}`): `R.dll` / `libR.so` / `libR.dylib` is loaded with `LoadLibrary` / `dlopen` when the kernel starts (after `R_HOME` and `PATH` are set up). Switching R installations is a runtime `rHome` decision needing no rebuild, and a missing R surfaces as a clean, catchable error inside `elara` (exit code 1, an actionable message) instead of the OS refusing to start the process. On Windows, `R.dll` exports no hookable console pointers, so `RInterpreter` starts R with the documented embedding sequence (`R_DefParamsEx`, `R_SetParams`, `setup_Rmainloop`, …) and its own `ReadConsole` callback; older R (< 4.2) falls back to `Rf_initEmbeddedR`.
-- **Python** (`native/src/carpo/py/py_dynlib.{hpp,cpp}`): the shared library is found by scanning `pythonHome` for the newest `python3NN.dll` / `libpython3.*.so*` / `libpython3.*.dylib` (the name embeds the version, unlike R's). Only the documented stable-ABI subset of the C API is used and `PyObject` stays opaque; reference counting goes through the real `Py_IncRef` / `Py_DecRef` functions.
-- **Stata** (`native/src/callisto/stata/stata_dynlib.{hpp,cpp}`): Stata 17+ ships all of Stata as a shared library beside its executable (`mp-64.dll`, `libstata-mp.so`, `StataMP.app/Contents/MacOS/libstata-mp.dylib`, and the SE/BE equivalents) exporting a small C interface, `StataSO_*`, which Stata's own Python integration (pystata) calls through ctypes. StataCorp does not document it; callisto uses the six functions pystata uses (`Main`, `Execute`, `GetOutputBuffer`, `ClearOutputBuffer`, `SetBreak`, `Shutdown`) with pystata's signatures.
-- **POSIX library path.** A kernel's own interpreter library is `dlopen`ed by full path, but R's base packages and Python's extension modules have the shared library as an unqualified dependency. Themisto therefore sets `LD_LIBRARY_PATH` / `DYLD_LIBRARY_PATH` (`<R_HOME>/lib`, `<PYTHONHOME>/lib`) in the child *between `fork()` and `exec()`* — setting it from inside the running kernel would be too late, since the dynamic linker reads it at process start.
-
-## Message flows
-
-### Execute
-
-```
-Session.execute(code)
-  └ WebSocket ── { type:"execute", id, code, options } ────────────────────►  WsRelay
-                                                                    CellQueue (one at a time, timeout)
-                                                                    SessionRegistry::sendExecute
-                                                                     └ shell: execute_request ─► kernel
-kernel main thread: KernelCore::executeRequest
-   status busy (iopub) · execute_input · [beginExecution: control watcher on]
-   RInterpreter → .jv.call("execute", …)   |   PyInterpreter → __carpo_run(code, globals)
-      stream (coalesced ≤ every ~50 ms / 16 KB) / display_data / execute_result / error   (iopub)
-   [endExecution]  execute_reply (shell)  ·  status idle (iopub)
-poll thread ── relays every message as {type:"message", channel, msg_type, parent_msg_id, content}
-CellQueue ── has seen the reply and the idle: {type:"executed", id, status, …}, and sends the next cell
-Session ── MessageRouter emits events and collects the output for this id;
-           `executed` resolves the promise (ExecutionResult)
-```
+## Follow the other messages
 
 ### Request / reply (`complete`, `inspect`, `is_complete`, `kernel_info`, `history`, `comm_info`)
 
+```mermaid
+sequenceDiagram
+    participant S as Session
+    participant T as Themisto
+    participant K as Kernel
+    S->>T: request { id, channel: shell, msgType: complete_request }
+    alt it is on the list of allowed requests
+        T->>K: complete_request
+        K-->>T: complete_reply
+        T-->>S: message, parent_msg_id = id
+        Note over S: resolves, or rejects on error and aborted
+    else it is not
+        T-->>S: requestError { id, error }
+    end
 ```
-Session.complete(code, pos)
-  └ request(): id = uuid; pending[id] = {replyType:"complete_reply", timer}
-      └ WS {type:"request", id, channel:"shell", msgType:"complete_request", content}
-          └ WsRelay → SessionRegistry::sendRequest (whitelist!) → shell: complete_request ─► kernel
-kernel (between executions, on the main thread) → complete_reply (shell)
-poll thread → {type:"message", channel:"shell", msg_type:"complete_reply", parent_msg_id:id, …}
-Session.settleRequest → resolves with the reply `content`; status "error"/"aborted" rejects
-If the supervisor refuses: {type:"requestError", id, error} → rejects at once
-```
-
-Requests are answered on the kernel's main thread, so they wait for a running execution to finish -- except `interrupt_request` (control) and the shell requests the interpreter answers while busy (Python's complete / inspect / is_complete, Stata's is_complete), which are answered during one.
 
 ### Interactive input
 
+```mermaid
+sequenceDiagram
+    participant A as Your code
+    participant S as Session
+    participant T as Themisto
+    participant K as Kernel
+    Note over K: readline() or input() waits
+    K-->>T: input_request, on stdin
+    T-->>S: message
+    S-->>A: 'input_request' event
+    Note over T: the execution's timeout stops
+    A->>S: sendInputReply(value)
+    S->>T: inputReply
+    T->>K: input_reply
+    Note over K: the code goes on
 ```
-kernel: R readline() / Python input()  ──►  adrastea::blockingInputRequest()
-   (only if the execute_request had allow_stdin; otherwise fail fast — Python raises
-    RuntimeError, R reports on stderr and reads no input)
-   kernel main thread sends input_request on the stdin ROUTER and BLOCKS on the reply
-poll thread relays it: {type:"message", channel:"stdin", msg_type:"input_request", …}
-Session emits 'input_request' {prompt, password}; the execution's timeout is cleared
-caller: session.sendInputReply(value) → WS {type:"inputReply", value}
-   → SessionRegistry::sendInputReply → stdin: input_reply → the kernel unblocks
-```
+
+In the kernel, this is `adrastea::blockingInputRequest()`.
 
 ### Interrupt
 
-```
-Session.interrupt() → request('interrupt_request') on channel "control"
-   → control DEALER → kernel control ROUTER
-kernel control-watcher thread (active only while code runs):
-   interrupt_request → interpreter flags R / raises SIGINT for Python
-   status busy/idle (iopub, parented to the interrupt) · interrupt_reply (control)
-interpreter thread: R notices the flag at its next R_CheckUserInterrupt() /
-   Python's handler raises KeyboardInterrupt → the execution ends with an error;
-   execute_reply arrives as usual, the kernel stays alive
-poll thread relays interrupt_reply (channel "control"); interrupt() resolves true
+```mermaid
+sequenceDiagram
+    participant S as Session
+    participant T as Themisto
+    participant W as Kernel: watcher
+    participant M as Kernel: main thread
+    Note over M: code runs
+    S->>T: interrupt_request, on control
+    T->>W: interrupt_request
+    W->>M: R's flag, or SIGINT
+    W-->>T: interrupt_reply
+    T-->>S: interrupt() resolves true
+    Note over M: the code ends with an error
+    M-->>T: execute_reply
 ```
 
 ### Stop and restart
 
-```
-Session.stop()                                   Session.restart(options?)
-  DELETE /sessions/:id                             POST /sessions/:id/restart   (optional new options)
-     └ SessionRegistry::stopSession(id, false)        └ restartSession → stopSession(id, true) → spawn new kernel
-                                                          under the SAME session id
-stopSession:
-  1. expectingExit = true                             (an orderly exit is not a crash)
-  2. control: shutdown_request {restart}              (if the process is alive)
-  3. poll thread keeps running ≤ 2 s (≤ 12 s once the kernel answered) and relays iopub "shutdown" + control shutdown_reply
-  4. stop poll thread, tear down the ZMQ client, force-kill if the process is still alive
-     (normal for a session blocked inside shiny::runApp())
-  5. status = stopped; the session is removed from the registry
-Session emits 'shutdown_reply' ({status, restart}); stop() then emits 'stopped',
-restart() reconnects its WebSocket to the same URL and emits 'restarted'.
-```
-
-## Repository layout
-
-```
-native/
-├── include/{adrastea,elara,carpo,callisto}/   public headers
-├── src/
-│   ├── adrastea/   core/ (kernel, execution, messaging, history) · transport/ (server, client, common)
-│   │               · platform/ · utils/
-│   ├── elara/      r/ (routine.cpp, r_dynlib, interpreter_r.cpp) · bridge/ · elara.cpp
-│   ├── carpo/      py/ (py_dynlib) · interpreter_py.cpp · bridge/ · carpo.cpp
-│   ├── callisto/   stata/ (stata_dynlib, stata_text) · interpreter_stata.cpp · bridge/ · callisto.cpp
-│   └── themisto/   main.cpp · session_registry · session_hub · cell_queue · session_asks · jobs · history_store · warm_kernels · app_host · app_proxy · kernel_process · http_api · ws_relay
-└── test/           adrastea/ · elara/ · carpo/ · callisto/ · themisto/   (GoogleTest, one CTest entry per feature)
-lib/                session/ (SessionManager, Session, Comm, SupervisorClient) · messaging/ · handlers/
-                    · middleware/ · utils/ · types/
-packages/hera/      the R kernel's own R code (built into elara)
-test/               unit/lib (TypeScript, no processes) · integration (real themisto + kernels)
-tools/              playground/ (Next.js) · jupyter-kernelspec/
-examples/           basic/ · advanced/
-scripts/            build.js · test.js · clean.js · dev.js · format.js · coverage.js
-docs/               this documentation
+```mermaid
+sequenceDiagram
+    participant S as Session
+    participant T as Themisto
+    participant K as Kernel
+    S->>T: DELETE /sessions/:id, or POST …/restart
+    Note over T: from here, an exit is not a crash
+    T->>K: shutdown_request { restart }
+    K-->>T: shutdown_reply
+    T-->>S: 'shutdown_reply' event
+    Note over T,K: 2 s without an answer, 12 s with one, then by force
+    alt stop()
+        Note over T: the session is removed
+        Note over S: 'stopped'
+    else restart()
+        T->>K: a new kernel, same session id
+        Note over S: 'restarted'
+    end
 ```
 
-`adrastea` is a static library, so `elara`, `carpo` and `themisto` are standalone executables with no companion library to ship. There is no installable CMake package for it; see [C++ usage](../cpp-usage.md).
+## Dynamic loading of R and Python
 
-## Further reading
+No language is linked into the kernels. Each is loaded when a session starts, so one build works with every version, and a missing R gives a clear message.
 
-[Protocol](../protocol.md) · [Kernels](../kernels.md) · [API reference](../api/README.md) · [Development](../development.md) · [Jupyter messaging protocol](https://jupyter-client.readthedocs.io/en/stable/messaging.html) · [ZeroMQ Guide](https://zguide.zeromq.org/)
+| | Loads | In |
+|---|---|---|
+| **Elara** | `R.dll`, `libR.so` or `libR.dylib`, from `rHome` | `native/src/elara/r/r_dynlib` |
+| **Carpo** | The newest `python3NN.dll`, `libpython3.*` in `pythonHome` | `native/src/carpo/py/py_dynlib` |
+| **Callisto** | Stata's shared library, there since Stata 17 | `native/src/callisto/stata/stata_dynlib` |
+
+- **R on Windows** is started with Elara's own `ReadConsole`, so that `readline()` works. That needs R 4.2.
+- **Python**: only its stable C API is used.
+- **Stata** documents no interface. Callisto uses the six functions that Stata's own pystata uses.
+- **Linux and macOS**: packages look for the shared library by name. So Themisto sets `LD_LIBRARY_PATH` or `DYLD_LIBRARY_PATH` before the kernel starts. From inside, it is too late.
+
+## Find your way in the C++
+
+| To change | Look in |
+|---|---|
+| How code is run, and messages made | `adrastea/core/` |
+| Sockets and threads of a kernel | `adrastea/transport/` |
+| What R, Python or Stata does | `interpreter_r.cpp`, `interpreter_py.cpp`, `interpreter_stata.cpp` |
+| Creating, stopping and restarting | `themisto/session_registry` |
+| The queue of cells | `themisto/cell_queue` |
+| Several clients, and output kept for them | `themisto/session_hub` |
+| HTTP and WebSocket | `themisto/http_api`, `themisto/ws_relay` |
+| Variables, tables and packages | `themisto/session_asks` |
+| Shiny apps | `themisto/app_host`, `themisto/app_proxy` |
+| Jobs, history, warm kernels | `themisto/jobs`, `history_store`, `warm_kernels` |
+
+All are under `native/src/`, with public headers in `native/include/`. [Development](../development.md#where-things-are) has the rest of the repository.
+
+## Read next
+
+| | |
+|---|---|
+| [Protocol](../protocol.md) | Every message and address |
+| [The kernels](../kernels.md) | What each kernel can do |
+| [Development](../development.md) | Test and debug a change |
+| [C++ usage](../cpp-usage.md) | Write a kernel |
+
+From others: [Jupyter's messaging protocol](https://jupyter-client.readthedocs.io/en/stable/messaging.html), which the kernels speak, and the [ZeroMQ guide](https://zguide.zeromq.org/), on the sockets they use.

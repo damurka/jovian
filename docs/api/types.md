@@ -1,29 +1,57 @@
 # Types
 
-Everything here is exported from `jovian` (`lib/types/`). Snake_case fields (`cursor_pos`, `execution_state`, …) are Jupyter's wire names, passed through unchanged; camelCase fields are Jovian's.
+The options you give, and the results you get. TypeScript knows them all:
+
+```ts
+import type { EngineOptions, ExecutionResult } from '@damurka/jovian';
+```
+
+Names with an underscore, such as `cursor_start`, come from Jupyter as they are.
 
 ## `EngineOptions`
 
-Passed to `SessionManager.createSession()`; also `Partial<EngineOptions>` to `Session.restart()`.
+For `createSession()`. All are optional: Jovian finds your R, Python and Stata by itself.
 
-| Field | Type | Default | Meaning |
-|---|---|---|---|
-| `kernelType` | `'r'` \| `'python'` \| `'stata'` | `'r'` | Which kernel the session runs. Selects which of the fields below apply and which executable (`elara` / `carpo` / `callisto`) is spawned. |
-| `rHome` | string | discovered | R installation (`R RHOME`). When omitted it is found from `$R_HOME`, then `R RHOME` (R on PATH), then the Windows registry, then the usual install locations for the platform (a found directory must contain `library/base`); pass it to pick a specific installation. Discovery runs asynchronously and its result is reused for the life of the process. Every path option here that is relative is resolved against the calling process's working directory. |
-| `rPath` | string | `<rHome>/bin/x64` (Windows) | Directory containing `R.dll`; put on the kernel's `PATH`. |
-| `rLibs` | string | — | Extra library path (`R_LIBS`, `R_LIBS_USER`, and `R_LIBS_SITE` on Windows); where `hera` is looked up and installed. |
-| `pandocPath` | string | — | Directory with a `pandoc` binary, for bundled R installs that do not ship it on `PATH` (`RSTUDIO_PANDOC`). |
-| `pythonHome` | string | discovered | Python installation prefix (`PYTHONHOME`). Its shared library is loaded from here. When omitted it is found from `$PYTHONHOME`, then on Windows the `py` launcher's default, then `python3` / `python` on PATH (`sys.base_prefix`): the first of `listPythonInstallations()` (see [Environments](../guides/environments.md#choosing-at-runtime)). |
-| `pythonPath` | string | — | Extra `PYTHONPATH`. |
-| `venvPath` | string | — | A venv whose `site-packages` is added to `sys.path`. `pythonHome` must still point at the *base* install. |
-| `stataHome` | string | discovered | Stata directory (the one holding Stata's executable and, for Stata 17+, its shared library). When omitted it is found from `$STATA_HOME`, then the newest Stata in the standard location for the platform (see [Environments](../guides/environments.md#stata)). |
-| `stataEdition` | `'mp'` \| `'se'` \| `'be'` | first installed | Which edition to load when `stataHome` has more than one. |
-| `workingDirectory` | string | supervisor's cwd | Directory the kernel process starts in (`getwd()` / `os.getcwd()`); relative paths resolve against it. Must exist, or `createSession()` rejects with `workingDirectory does not exist or is not a directory: <path>`. Kept across `restart()`. |
-| `queueSize` | number | 100 | Max queued `execute()` calls, of all the session's clients together. |
-| `limits` | `{ memoryMb?, runningSeconds? }` | What this session may use, at most the manager's own ([Limits](../guides/server.md#limits)). Afterwards `session.options.limits` has what holds. |
-| `enableLogging` | boolean | false | Log the first 100 characters of every raw message frame. |
-| `enableMetrics` | boolean | false | Print a messages/second line per message. |
-| `logger` | `(level, message, data?) => void` | console | Receives the library's logs (`trace` … `error`). |
+```js
+await manager.createSession({ kernelType: 'python', venvPath: '/projects/a/.venv', workingDirectory: '/projects/a' });
+```
+
+**For every kernel**
+
+| Field | Default | |
+|---|---|---|
+| `kernelType` | `'r'` | `'r'`, `'python'`, `'stata'`, [`'ark'`](../kernels.md#ark-r-posits-kernel----experimental) or [`'jupyter'`](../kernels.md#any-installed-jupyter-kernel-kerneltype-jupyter) |
+| `workingDirectory` | Themisto's | The folder the session starts in. It must exist |
+| `queueSize` | 100 | How many `execute()` calls may wait |
+| `limits` | none | `{ memoryMb?, runningSeconds? }`, at most [the manager's own](../guides/server.md#limits) |
+| `logger` | the manager's | `(level, message, data?) => void` |
+| `enableLogging`, `enableMetrics` | `false` | Print the start of every message, or messages a second |
+
+**For R**
+
+| Field | |
+|---|---|
+| `rHome` | Which R. `R RHOME` prints yours |
+| `rLibs` | A library to look in first |
+| `pandocPath` | The folder of pandoc |
+| `rPath` | Windows: the folder of `R.dll`, if it isn't `<rHome>/bin/x64` |
+
+**For Python**
+
+| Field | |
+|---|---|
+| `pythonHome` | Which Python: a base installation, not a virtual environment |
+| `venvPath` | A virtual environment whose packages the session can import |
+| `pythonPath` | More folders to import from |
+
+**For Stata**
+
+| Field | |
+|---|---|
+| `stataHome` | The folder with Stata's program |
+| `stataEdition` | `'mp'`, `'se'` or `'be'`, when there is more than one |
+
+[R, Python and Stata environments](../guides/environments.md) has examples, and says how they are found.
 
 ## Execution
 
@@ -31,12 +59,12 @@ Passed to `SessionManager.createSession()`; also `Partial<EngineOptions>` to `Se
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `timeout` | number (ms) | 30 000 | `0` = none. Counts from when the kernel starts on the code. Cleared while the kernel waits for input. When it fires the call rejects and, unless `interruptOnTimeout` is `false`, the kernel is interrupted too. |
-| `interruptOnTimeout` | boolean | true | On a timeout, also send the kernel an interrupt (the rejection message then ends `(the kernel was interrupted)`). Set `false` to leave it running. |
+| `timeout` | number | 30 000 | Milliseconds, from when the code starts. `0`: no limit. It stops counting when the code asks for input. |
+| `interruptOnTimeout` | boolean | true | At the timeout, stop the code. `false`: let it go on. |
 | `allowStdin` | boolean | false | Permit `input()` / `readline()`. |
-| `stopOnError` | boolean | false | On failure, skip everything queued behind this call (they resolve `aborted`). Also forwarded to the kernel as `stop_on_error`. |
+| `stopOnError` | boolean | false | If this fails, skip what waits behind it. Those resolve `aborted`. |
 | `userExpressions` | `Record<string, string>` | — | Expressions evaluated after the code, if it succeeded. |
-| `silent` | boolean | false | No `execute_input`, no execution count, no history. |
+| `silent` | boolean | false | No count, no history. |
 | `storeHistory` | boolean | true | Record in the kernel's history (ignored when `silent`). |
 
 ### `ExecutionResult`
@@ -59,15 +87,46 @@ type UserExpressionResult =
 
 ### `JobResult`
 
-What `Job.status()` and `Job.wait()` resolve with: `{ id, status, created, started?, ended?, code, output, executionCount?, error?, userExpressions?, truncated? }`, the times in milliseconds since 1970. `status` is `'queued'`, `'running'`, or how it ended: `'ok'`, `'error'`, `'aborted'` (skipped: `stopOnError`), `'cancelled'`, `'timeout'`, `'failed'` (the kernel ended or was restarted). `output` is `JobOutput[]`, nbformat 4's outputs. `JobInfo`, which `Session.jobs()` lists, has neither `code` nor `output`.
+What `Job.status()` and `Job.wait()` resolve with:
+
+| Field | |
+|---|---|
+| `id`, `code` | |
+| `status` | `'queued'`, `'running'`, or how it ended (below) |
+| `created`, `started?`, `ended?` | Milliseconds since 1970 |
+| `output` | `JobOutput[]`, the outputs of a notebook file (nbformat 4) |
+| `executionCount?`, `error?`, `userExpressions?`, `truncated?` | |
+
+It ends as `'ok'`, `'error'`, `'aborted'` (skipped by `stopOnError`), `'cancelled'`, `'timeout'`, or `'failed'` (the kernel ended or was restarted).
+
+`JobInfo`, which `Session.jobs()` lists, has neither `code` nor `output`.
 
 ### `ExecutionHistoryEntry`
 
-`{ code: string; executionCount?: number; time: number; messages: JupyterMessage[]; truncated?: boolean }` — one entry of `Session.getHistory()`. `truncated` is `true` when the execution printed so much that the oldest stream (stdout/stderr) messages were dropped: an entry keeps the newest ~500 000 bytes of stream messages and everything else in full.
+One entry of `Session.getHistory()`.
+
+| Field | |
+|---|---|
+| `code` | What ran |
+| `executionCount?` | Its number |
+| `time` | When, in milliseconds since 1970 |
+| `messages` | `JupyterMessage[]`: what came of it |
+| `truncated?` | `true` when it printed so much that the oldest text was dropped. About 500 000 bytes are kept |
 
 ### `ShinyAppOptions` / `ShinyAppHandle`
 
-`ShinyAppOptions`: `appDir` (required), `port` (default: a free port), `host` (`'127.0.0.1'`), `launchBrowser` (false), `readyTimeout` (10 000 ms), `env` (`Record<string,string>`, applied with `Sys.setenv()` before launch). `ShinyAppHandle`: `{ host, port, url, done: Promise<ExecutionResult> }` — `done` resolves when the app stops.
+For [`r.createShiny()`](session.md#shiny-sessionr).
+
+| Option | Default | |
+|---|---|---|
+| `appDir` | | The app's folder. Required |
+| `port` | a free one | |
+| `host` | `'127.0.0.1'` | |
+| `env` | | Environment variables, set before the app starts |
+| `launchBrowser` | `false` | |
+| `readyTimeout` | 10 000 | How long the app may take to start, in milliseconds |
+
+You get `{ host, port, url, done }`. `done` is a promise that resolves when the app stops.
 
 ## Session status
 
@@ -75,11 +134,18 @@ Returned by `Session.status()`.
 
 ### `SessionStatusInfo`
 
-`{ sessionId: string; status: 'starting' | 'ready' | 'stopped' | 'crashed'; kernelType: 'r' | 'python' | 'stata'; workingDirectory: string; pid: number; memoryBytes: number | null; heartbeat: HeartbeatInfo | null }` — `pid` is `0` when the kernel process is not running; `memoryBytes` is `null` where it can't be read; `workingDirectory` is empty when the session was created without one.
+| Field | |
+|---|---|
+| `sessionId`, `kernelType` | |
+| `status` | `'starting'`, `'ready'`, `'stopped'` or `'crashed'` |
+| `workingDirectory` | Empty when the session was created without one |
+| `pid` | `0` when the kernel is not running |
+| `memoryBytes` | `null` where it can't be read |
+| `heartbeat` | `HeartbeatInfo`, or `null` |
 
 ### `HeartbeatInfo`
 
-`{ hasPong: boolean; rttMs: number; sinceLastPongMs: number; misses: number }` — the supervisor's view of the kernel's heartbeat channel. `hasPong` is `false` until the first ping is answered (`rttMs` and `sinceLastPongMs` are then meaningless); `rttMs` is the round trip of the last answered ping in ms; `sinceLastPongMs` how long ago it arrived; `misses` the number of consecutive unanswered pings. Kept fresh by a kernel thread that is independent of the one running code, so it keeps answering while a cell runs.
+`{ hasPong: boolean; rttMs: number; sinceLastPongMs: number; misses: number }`. What each means is under [`status()`](session.md#status-promisesessionstatusinfo).
 
 ## Protocol reply contents
 
@@ -121,6 +187,21 @@ interface JupyterMessage<T = any> {
 }
 ```
 
-Typed `content` interfaces: `StreamContent` (`name: 'stdout'|'stderr'`, `text`), `ExecuteResultContent`, `DisplayDataContent`, `UpdateDisplayDataContent` (`transient?: { display_id? }`), `ClearOutputContent` (`wait`), `ErrorContent` (`ename`, `evalue`, `traceback`), `StatusContent` (`execution_state: 'busy' | 'idle' | 'starting'`), `ExecuteInputContent` (`code`, `execution_count`), `InputRequestContent` (`prompt`, `password`), `CommOpenContent` / `CommMsgContent` / `CommCloseContent`.
+What `content` has depends on `msgType`:
 
-`ExecutionState` = `'busy' | 'idle' | 'starting'`. `LogLevel` = `'trace' | 'debug' | 'info' | 'warn' | 'error'`.
+| `msgType` | Type | Fields |
+|---|---|---|
+| `stream` | `StreamContent` | `name` (`'stdout'` or `'stderr'`), `text` |
+| `execute_result` | `ExecuteResultContent` | `data`, `metadata`, `execution_count` |
+| `display_data` | `DisplayDataContent` | `data`, `metadata` |
+| `update_display_data` | `UpdateDisplayDataContent` | The same, and `transient.display_id` |
+| `error` | `ErrorContent` | `ename`, `evalue`, `traceback` |
+| `status` | `StatusContent` | `execution_state` |
+| `execute_input` | `ExecuteInputContent` | `code`, `execution_count` |
+| `input_request` | `InputRequestContent` | `prompt`, `password` |
+| `clear_output` | `ClearOutputContent` | `wait` |
+| `comm_open`, `comm_msg`, `comm_close` | `CommOpenContent`, … | `comm_id`, `data` |
+
+`data` has one entry for each form of the result, such as `'text/plain'`, `'text/html'` or `'image/png'` (in base64).
+
+`ExecutionState` = `'busy' | 'idle' | 'starting'`. `LogLevel` = `'trace' | 'debug' | 'info' | 'notice' | 'warn' | 'error'`.

@@ -1,12 +1,32 @@
 # Comms
 
-A **comm** is a named, bidirectional message stream between your application and a *target* registered inside the kernel — the mechanism Jupyter widgets are built on. Jovian exposes it as `Comm` objects. Comms are an **R feature today**: Carpo has no API for registering comm targets, so every `comm_open` sent to a Python session is answered with a `comm_close`.
+A **comm** is an open line between your app and code in R. Either side can send at any time, so a slider in your window can drive a variable in R. Jupyter widgets are built on comms.
 
-## Client → kernel: `openComm`
+Comms work in **R sessions only** for now.
 
-First register a target in the kernel (R, via `hera`), then open a comm to it:
+```mermaid
+sequenceDiagram
+    participant A as Your app
+    participant K as Code in R
+    A->>K: open "echo"
+    A->>K: { text: "hi" }
+    K->>A: { echo: "hi" }
+    Note over A,K: either side, at any time
+    A->>K: close
+```
 
-```typescript
+## Talk to R
+
+First, R says what it answers to: a *target*. Then your app opens a comm to it. Save this as `echo.mjs`:
+
+```js
+import { once } from 'node:events';
+import { SessionManager } from '@damurka/jovian';
+
+const manager = new SessionManager();
+const session = await manager.createSession({ kernelType: 'r' });
+session.on('error', () => {});
+
 await session.execute(`
 .elara.CommManager$register_comm_target("echo", function(comm, message) {
     comm$on_message(function(msg) {
@@ -15,56 +35,67 @@ await session.execute(`
 })
 `);
 
-const comm = await session.openComm('echo', { hello: 'kernel' });   // data becomes the comm_open payload
-comm.on('message', (data) => console.log(data));                    // { echo: 'ping' }
-await comm.send({ text: 'ping' });
+const comm = await session.openComm('echo');
+const answer = once(comm, 'message');
+await comm.send({ text: 'hi' });
+console.log((await answer)[0]);
+
 await comm.close();
+await manager.stopAll();
 ```
 
-The callback receives the new `comm` and the `comm_open` `message`; `comm$on_message()` registers a handler for the client's `comm_msg`s, `comm$send()` / `comm$open()` / `comm$close()` send to the client, `comm$on_close()` is called when the client closes it. A received `message` is a list (`message$content$data`, `$header`, `$parent_header`, `$metadata`, `$buffers`). The comms, their targets and these handlers are held by the kernel itself (Elara's `comm_r.cpp`), which also converts the data to and from JSON; an error in a handler is logged (`[elara] error: a comm message handler failed: …`), and the session goes on.
+```text
+{ echo: 'hi' }
+```
 
-If the kernel has no such target, it answers with a `comm_close` and the returned `Comm` emits `'close'`. (You can also check with `await session.commInfo('echo')`.)
+If there is no such target, the comm emits `'close'` right away.
 
-## Kernel → client: the `'comm'` event
+## Let R start
 
-A comm the kernel creates and opens arrives as a `'comm'` event:
+R can open the comm too. It arrives in your app as a `'comm'` event. Listen **before** you run the code:
 
-```typescript
+```js
 session.on('comm', (comm, data) => {
-    console.log(comm.targetName, 'opened with', data);
-    comm.on('message', (msg) => console.log('kernel says', msg));
-    comm.send({ text: 'hi' });
+    console.log(comm.targetName, 'says', data);
+    comm.on('message', (message) => console.log('R says', message));
+    comm.send({ text: 'hello, R' });
 });
 
 await session.execute(`
-.elara.CommManager$register_comm_target("kernel_side")   # a target must exist before new_comm()
-comm <- .elara.CommManager$new_comm("kernel_side")
+.elara.CommManager$register_comm_target("from_r", function(comm, message) NULL)
+comm <- .elara.CommManager$new_comm("from_r")
 comm$on_message(function(msg) comm$send(list(echo = msg$content$data$text)))
 comm$open(list(greeting = "from R"))
 `);
 ```
 
-Attach the `'comm'` listener **before** running the code that opens it. `new_comm()` returns `NULL` for an unregistered target, so register the target first.
+Register the target first. Without it, `new_comm()` returns `NULL`.
 
-## The `Comm` object
+## In R
 
-| | |
+| On `comm` | Does |
 |---|---|
-| `comm.id`, `comm.targetName`, `comm.closed` | Identity and state. |
-| `comm.send(data)` | Sends a `comm_msg`; rejects if the comm is closed. |
-| `comm.close(data?)` | Sends `comm_close`; emits `'close'`. |
-| `'message'` `(data)` | The kernel sent a `comm_msg`. |
-| `'close'` `(data)` | Closed by either side; or the kernel restarted / exited / the session stopped / the connection dropped, in which case `data.reason` says which. |
+| `comm$send(data)` | Sends a message to your app |
+| `comm$on_message(handler)` | Runs `handler` for each message from it |
+| `comm$on_close(handler)` | Runs `handler` when the app closes the comm |
+| `comm$close()` | Closes the comm |
 
-## Listing comms
+What you sent is in `message$content$data`, and binary data in `message$buffers`. An error in a handler is logged, and the session goes on.
 
-`await session.commInfo()` returns `{ comms: { <commId>: { target_name } } }` for every open comm in the kernel; pass a target name to filter.
+## In your app
 
-## Low-level API
+| On `comm` | |
+|---|---|
+| `send(data)` | Sends a message. Rejects if the comm is closed |
+| `close(data?)` | Closes it |
+| `'message'` event | R sent something |
+| `'close'` event | R closed it, or the session ended: `data.reason` says which |
+| `id`, `targetName`, `closed` | |
 
-`commOpen(targetName, data?, commId?)`, `commMsg(commId, data?)` and `commClose(commId, data?)` send the raw messages and resolve with the message id they were sent under (useful for correlating iopub replies — e.g. the `comm_close` for an unknown target has that id as its `parentMsgId`). The kernel's `comm_open` / `comm_msg` / `comm_close` are also available as plain events of those names (`session.on('comm_msg', (content) => …)` with `content.comm_id`). `openComm()` and the `'comm'` event are built on them.
+`session.commInfo()` lists the open comms.
 
-## Notes
+## Good to know
 
-- Comm requests are handled on the kernel's main thread between executions, so a comm message sent while code is running waits for it to finish.
-- Comms do not survive a restart; open `Comm`s emit `'close'` with `reason: 'kernel restarted'`.
+- While R runs code, messages wait for it to finish.
+- A `restart()` closes every comm. Open them again on `'restarted'`.
+- To handle the raw messages yourself, use `commOpen()`, `commMsg()` and `commClose()`: see [`Session`](../api/session.md#comms).
