@@ -15,6 +15,7 @@ const BUILT = join(import.meta.dirname, '../../../../dist/notebook');
 const WAIT = 30_000;
 /** To the end of a text. */
 const END = process.platform === 'darwin' ? 'Meta+ArrowDown' : 'Control+End';
+const UNDO = process.platform === 'darwin' ? 'Meta+z' : 'Control+z';
 
 interface Server {
     url: string;
@@ -212,7 +213,8 @@ for (const { name, skip, r, start } of servers) {
             assert.strictEqual(await read(`${folder}/${encodeURIComponent(odd)}`), 'x,y\n1,2\n');
 
             await choose(odd, 'Duplicate');
-            await row('a #1 é-Copy.csv').waitFor();
+            const copy = r ? 'a #1 é-Copy.csv' : 'a #1 é-Copy1.csv';
+            await row(copy).waitFor();
             await choose(odd, 'Rename or move');
             await answer('Rename', `${folder}/my data/b.csv`);
             await row(odd).waitFor({ state: 'detached' });
@@ -221,8 +223,8 @@ for (const { name, skip, r, start } of servers) {
             await row('empty.txt').waitFor({ state: 'detached' });
             await page.getByRole('searchbox').fill('');
             const down = page.waitForEvent('download');
-            await choose('a #1 é-Copy.csv', 'Download');
-            assert.strictEqual((await down).suggestedFilename(), 'a #1 é-Copy.csv');
+            await choose(copy, 'Download');
+            assert.strictEqual((await down).suggestedFilename(), copy);
 
             await choose('empty.txt', 'Delete');
             await answer('Cancel');
@@ -439,7 +441,7 @@ for (const { name, skip, r, start } of servers) {
         test('a cell that fails stops those that wait, and says so; each can still be run', async () => {
             const { page, cell } = await open([code('nowhere'), code('6 * 7')]);
             await page.getByRole('button', { name: 'Run all' }).click();
-            await shows(cell(0).locator('.failure'), /^Traceback[^]*line 1, in <module>\s+NameError/);
+            await shows(cell(0).locator('.failure'), r ? /^Traceback[^]*line 1, in <module>\s+NameError/ : /Traceback[^]*line 1[^]*NameError: name 'nowhere'/);
             assert.doesNotMatch(await cell(0).locator('.failure').innerText(), /_carpo_/);
             await shows(cell(1).locator('.said'), 'Skipped: an earlier cell failed');
             // As in Jupyter: a number is which run it was, not which cell
@@ -555,8 +557,8 @@ for (const { name, skip, r, start } of servers) {
             await cell(1).locator('.cm-content').click();
             await page.keyboard.press(END);
             await page.keyboard.type('0');
-            await page.keyboard.press('Control+z');
-            await page.keyboard.press('Control+z');
+            await page.keyboard.press(UNDO);
+            await page.keyboard.press(UNDO);
             await shows(cell(1).locator('.cm-content'), /^a = 1\s*b = 2$/);
 
             await cell(2).getByRole('button', { name: 'Run this cell' }).click();
@@ -570,6 +572,7 @@ for (const { name, skip, r, start } of servers) {
             await page.keyboard.press('Control+s');
             await saved(page);
             const { cells } = await read(path);
+            delete cells[2].metadata.trusted; // (Jupyter's own word, which is not in the file)
             assert.deepStrictEqual(cells[2].metadata, { jupyter: { outputs_hidden: true, source_hidden: true } });
             assert.ok(cells[2].outputs.length, 'hidden, and still there');
             await choose(page, 'View', 'Show all code');

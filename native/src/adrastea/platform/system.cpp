@@ -207,7 +207,9 @@ namespace adrastea
                 do got = read(pipe, &nothing, 1);
                 while (got > 0 || (got < 0 && errno == EINTR));
                 if (got < 0) return; // no pipe: nothing is known
-                if (getpgrp() == getpid()) kill(0, SIGKILL); // us, and what we started
+                // Us, and what we started. (The signal may take a moment to arrive.)
+                if (getpgrp() == getpid() && kill(0, SIGKILL) == 0)
+                    for (;;) pause();
                 _exit(1);
             }).detach();
         }

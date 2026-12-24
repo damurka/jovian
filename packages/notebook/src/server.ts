@@ -35,8 +35,9 @@ async function request(method: string, path: string, body?: unknown): Promise<un
     // What a Jupyter Server wants to see from its own pages
     const xsrf = /(?:^|; )_xsrf=([^;]*)/.exec(document.cookie);
     if (xsrf) headers['X-XSRFToken'] = xsrf[1]!;
+    // (Jupyter says nothing about keeping its answers: a browser would, and a file's time would be an old one)
     const response = await fetch(new URL(path, BASE), {
-        method, headers, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body)
+        method, headers, credentials: 'same-origin', cache: 'no-store', body: body === undefined ? undefined : JSON.stringify(body)
     });
     if (response.status === 204) return undefined;
     const text = await response.text();
@@ -258,7 +259,7 @@ const isThemisto = (): Promise<boolean> => themisto ??= request('GET', 'api/stat
 
 /** (it has its own word for an error, `error`) */
 async function askKernel(id: string, what: string): Promise<unknown> {
-    const response = await fetch(new URL(`sessions/${id}/${what}`, BASE), { credentials: 'same-origin' });
+    const response = await fetch(new URL(`sessions/${id}/${what}`, BASE), { credentials: 'same-origin', cache: 'no-store' });
     const answer = await response.json() as { error?: string };
     if (!response.ok) throw new ServerError(response.status, answer.error ?? `The server answered ${response.status}`);
     return answer;

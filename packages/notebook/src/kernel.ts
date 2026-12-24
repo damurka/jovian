@@ -20,6 +20,8 @@ export class Kernel {
     private state: KernelState;
     private session: Promise<{ sessionId: string; kernelId: string }> | undefined;
     private connection: KernelConnection | undefined;
+    /** Done once the server has shut down the kernel that we asked it to. */
+    private ending: Promise<unknown> | undefined;
     private received: KernelMessage[] = [];
     /**
      * After a lost connection: once this request is answered and its output is over, so it is for all sent before it --
@@ -107,6 +109,8 @@ export class Kernel {
             }
             if (type === 'execute_input') this.ran = true;
             if (type === 'status') this.status(String(message.content.execution_state), parent);
+            // Its last word. Jupyter says no more than that, and leaves the connection open. (One that we change ends, too)
+            if (type === 'shutdown_reply' && message.content.restart === false && this.state.status !== 'starting') this.status('dead', parent);
             this.notebook.receive(message);
             if (this.check && message.parent_header.msg_id === this.check.id) {
                 if (type === 'kernel_info_reply') {
@@ -155,6 +159,8 @@ export class Kernel {
             const { name } = this.state;
             if (!name) throw new Error('Choose a kernel first, at the top right.');
             this.set({ status: 'starting' });
+            // (until then, the server would give us the one that ends)
+            await this.ending;
             const session = await openSession(this.path, name);
             if (!this.closed) {
                 this.set({ name: session.kernelName });
@@ -278,7 +284,9 @@ export class Kernel {
             const { sessionId } = await this.session;
             // (first: that it ends is no surprise then)
             this.gone();
-            await endSession(sessionId);
+            const ended = endSession(sessionId);
+            this.ending = ended.catch(() => undefined);
+            await ended;
         } catch (error) {
             this.onError(error);
         }
