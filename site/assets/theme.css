@@ -36,8 +36,10 @@ body { font-size: 16px; }
 .nav-heading { font-size: 13px; font-weight: 700; letter-spacing: 0; text-transform: none; color: var(--text); }
 .toc-title { font-size: 14px; letter-spacing: 0; text-transform: none; }
 .toc-list { gap: 9px; }
-.header-link:not(.primary) { border-color: transparent; font-size: 14.5px; }
-@media (min-width: 800px) { .header-link:not(.primary) { display: inline-flex; } }
+.header-link:not(.primary) { align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; border-color: transparent; }
+.header-link:not(.primary):hover { border-color: transparent; background: var(--bg-hover); }
+.header-link svg { width: 19px; height: 19px; }
+@media (min-width: 601px) { .header-link:not(.primary) { display: inline-flex; } }
 /* The search stays in the middle, whatever is beside it */
 @media (min-width: 601px) {
   .header.header-docs { display: grid; grid-template-columns: minmax(0, 1fr) clamp(170px, 30vw, 440px) minmax(0, 1fr); gap: 16px; }
@@ -48,8 +50,8 @@ body { font-size: 16px; }
   .header-docs .search-btn span { display: block; }
   .header-docs .header-right { justify-content: flex-end; }
 }
+@media (max-width: 660px) { .brand span { display: none; } }
 @media (max-width: 600px) {
-  .brand span { display: none; }
   .brand, .brand img, .theme-switch, .header-left { flex: none; }
   .header-center { flex: 1; min-width: 0; }
 }
