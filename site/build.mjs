@@ -110,6 +110,8 @@ const handlerOf = (textOf) => createHandler({
     logoUrl: `${BASE}/icon.svg`,
     // Only a page of this repository has HTML in it
     allowHtml: true,
+    // (Docly's own text names an API's endpoints)
+    strings: { en: { searchPlaceholder: 'Search the documentation' } },
     headScripts: `<link rel="stylesheet" href="${themeUrl}">`,
     // (from here, not from elsewhere)
     mermaidUrl: `${BASE}/mermaid.min.js`,
@@ -137,11 +139,7 @@ rmSync(OUT, { recursive: true, force: true });
 const html = new Map();
 const assets = new Set();
 for (const { route } of pages) {
-    // Docly writes the names of the groups With Capitals
-    const sentence = (name) => name[0] + name.slice(1).toLowerCase().replace('themisto', 'Themisto');
-    const body = finished((await get(route === 'index' ? '' : route)).toString(), route)
-        .replace(/(<div class="nav-heading">)([^<]+)/g, (_, tag, name) => tag + sentence(name))
-        .replace(/(<nav class="breadcrumbs"[\s\S]*?<\/span>)([^<]+)(<\/nav>)/, (_, tag, name, end) => tag + sentence(name) + end);
+    const body = finished((await get(route === 'index' ? '' : route)).toString(), route);
     html.set(route === 'index' ? '' : route, body);
     // GitHub Pages shows a/index.html for /a, and it is not said which it takes of that folder and an a.html
     write(route in TABS ? `${route}/index.html` : `${route}.html`, body);
