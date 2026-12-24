@@ -1,225 +1,326 @@
 # `Session` and `Comm`
 
-A `Session` is one kernel process (R or Python) plus its WebSocket connection to the supervisor. You get one from [`SessionManager.createSession()`](README.md#sessionmanager); the constructor is not part of the public API.
+A `Session` is one running R, Python or Stata. You give it code, and it tells you what came of it.
 
-```typescript
-const session = await manager.createSession({ kernelType: 'python', pythonHome, workingDirectory: '/projects/a' });
-session.on('error', () => {});                         // required, see README#events
-session.on('stdout', (t) => process.stdout.write(t));
+```js
+const session = await manager.createSession({ kernelType: 'python' });
+session.on('error', () => {});                          // always
+session.on('stdout', (text) => process.stdout.write(text));
+
 const result = await session.execute('print("hi"); 1 + 1');
 ```
 
-## Properties
-
-| Property | Type | Description |
-|---|---|---|
-| `info` | `{ sessionId, httpBase, wsBase }` | Where this session lives on the supervisor. `httpBase` + `/sessions/<sessionId>` is the supervisor's own view of it — `status()` reads exactly that. |
-| `options` | `EngineOptions` | What the session is running with: the creation options, updated by any `restart(options)` that changed them. |
-| `executionState` | `'busy'` \| `'idle'` \| `'starting'` \| `undefined` | The kernel's latest iopub `status`. Tracked per request, so an interrupt handled *during* an execution (its own busy/idle pair) does not flip the state to idle while the execution is still running. `undefined` until the first status. |
+| To | Use |
+|---|---|
+| Run code | [`execute()`](#running-code), or [`submit()`](#submitcode-options-promisejob) to not wait |
+| Stop code that runs | [`interrupt()`](#interruptoptions-promiseboolean) |
+| Complete names, show help | [`complete()`, `inspect()`](#protocol-requests) |
+| Show variables and tables | [`listVariables()`, `readTable()`](#variables-and-tables-r-python) |
+| Work with R packages, R help, Shiny | [`session.r`](#r-packages-sessionr) |
+| Read Stata's dataset | [`session.stata`](#the-stata-dataset-sessionstata) |
+| See what was run | [`getHistory()`](#history) |
+| Restart or stop | [`restart()`, `stop()`](#lifecycle) |
+| Hear what happens | [Events](#events) |
 
 ## Running code
 
 ### `execute(code, options?): Promise<ExecutionResult>`
 
-Runs `code`. The supervisor queues the calls, together with those of the session's other clients, and sends them to the kernel **one at a time**; each resolves when it has ended and all its output has arrived. What is queued still runs when this process goes away (`detach()`). See [`ExecutionOptions` / `ExecutionResult`](types.md#execution). Notable options:
+Runs `code`, and resolves when it has ended and all its output is there. Calls wait for each other: one runs at a time.
 
-- `timeout` — ms, default 30 000, `0` for none; it counts from when the kernel starts on the code. When it fires, `execute()` rejects with `Execution timed out after <n>ms (the kernel was interrupted)` **and the kernel is interrupted** (so it does not keep running code nobody is waiting for, which would block everything queued behind it).
-- `interruptOnTimeout: false` — on a timeout, only reject: leave the kernel running (the message then ends after `ms`, without the parenthesis). The default is `true`.
-- `allowStdin: true` — let `input()` / `readline()` ask for input; see [Interactive input](../guides/interactive-input.md).
-- `stopOnError: true` — if this execution fails, every `execute()` still **queued behind it** is skipped: it resolves with `success: false`, `aborted: true`, `status: 'aborted'`, empty `output`, and never reaches the kernel. Without it a failure does not affect the queue.
-- `userExpressions: { name: 'expr' }` — evaluated in the kernel after the code, only if it succeeded; results in `result.userExpressions[name]`, each `{ status: 'ok', data, metadata }` or `{ status: 'error', ename, evalue, traceback }`.
-- `silent`, `storeHistory` — passed through to the kernel (`silent` suppresses `execute_input`, the execution count and history).
+```js
+const result = await session.execute('mean(x)', { timeout: 60_000 });
+if (!result.success) console.log(result.error.message);
+```
 
-`ExecutionResult.output` holds every iopub message the execution produced (`stream`, `execute_result`, `display_data`, `update_display_data`, `clear_output`, `error`), in arrival order. It does **not** contain `status` messages.
+| Option | Default | |
+|---|---|---|
+| `timeout` | 30 000 | Milliseconds, from when the code starts. `0`: no limit. Then the code is interrupted, and `execute()` rejects |
+| `interruptOnTimeout` | `true` | `false`: at the timeout, reject but let the code go on |
+| `allowStdin` | `false` | Let the code [ask questions](../guides/interactive-input.md) |
+| `stopOnError` | `false` | If this fails, skip what waits behind it. Those resolve with `aborted: true` |
+| `userExpressions` | | `{ name: 'code' }`: worked out after the code. See below |
+| `silent` | `false` | No count and no history |
+| `storeHistory` | `true` | Keep it in the kernel's history |
+
+`result.output` has all messages of the code in order: text, results, plots, errors. The [types](types.md#executionresult) list every field.
+
+**To get a value back**, ask for it by name:
+
+```js
+const { userExpressions } = await session.execute('x <- 21', { userExpressions: { double: 'x * 2' } });
+console.log(userExpressions.double.data['text/plain']);      // [1] 42
+```
 
 ### `submit(code, options?): Promise<Job>`
 
-Has the supervisor run `code` with nobody waiting for it: in the same queue, with the options of `execute()`, but no timeout unless you give one. It goes on when this process ends.
+Runs `code` with nobody waiting for it. It goes on when your program ends. The options are those of `execute()`, but there is no timeout unless you set one.
 
-```typescript
-const job = await session.submit('fit <- slow_model(data)', { id: 'fit' });   // `id`: yours, or a random one
-// now, or in another process that attached to the session
-const { status, output, error } = await session.job('fit').wait();            // { timeout } to look in between
+```js
+const job = await session.submit('fit <- slow_model(data)', { id: 'fit' });
+
+// now, or in another program that attached to the session
+const { status, output, error } = await session.job('fit').wait();
 ```
 
-`job.status()` answers at once, `job.wait()` when it has ended (it does not reject when the code failed: see `status`), and `job.cancel()` takes it out of the queue or interrupts it. `session.jobs()` lists them. `output` is as in a notebook file, not `JupyterMessage`s. The session keeps its 200 newest jobs that have ended; a job ends with its session. See [`JobResult`](types.md#jobresult).
+| Call | Does |
+|---|---|
+| `job.status()` | How it is now |
+| `job.wait({ timeout? })` | Resolves when it has ended. Look at `status`: code that fails doesn't reject |
+| `job.cancel()` | Interrupts it, or takes it out of the queue |
+| `session.jobs()` | All of them, with the 200 newest that have ended |
 
-### `interrupt(options?: { timeout?: number }): Promise<boolean>`
+`output` is as in a notebook file. See [`JobResult`](types.md#jobresult).
 
-Sends `interrupt_request` on the control channel. Resolves `true` if the kernel acknowledged (`interrupt_reply` with `status: 'ok'`), `false` if not within `timeout` (default 5 000 ms) or the session is gone — it **never rejects**. The interrupt is real: the kernel services its control channel on a watcher thread while code runs, so it is answered immediately even mid-execution and running code is broken out of like Ctrl-C (R: an interrupt condition; Python: `KeyboardInterrupt`). The interrupted `execute()` resolves with `success: false`; the kernel stays usable. Interrupting an idle kernel does nothing. See [Interrupting](../guides/interrupting.md) for limits.
+### `interrupt(options?): Promise<boolean>`
+
+Stops the running code, as Ctrl-C does. The session keeps its variables.
+
+It resolves to `true` when the kernel got it, and `false` after 5 seconds without an answer (`{ timeout }` changes that). It never rejects. See [Interrupting](../guides/interrupting.md).
 
 ### `sendInputReply(value: string): void`
 
-Answers a pending `'input_request'`. Fire-and-forget; what comes back is the running execution finishing.
-
-### `r.createShiny(options: ShinyAppOptions): Promise<ShinyAppHandle>`
-
-R only. Runs `shiny::runApp()` in the session (with `timeout: 0`) and resolves once the port accepts connections; the returned `done` promise resolves when the app stops. The session is busy for as long as the app runs.
+Answers an `'input_request'`. See [Interactive input](../guides/interactive-input.md).
 
 ## Protocol requests
 
-Each is a real Jupyter request answered by the kernel; each rejects on an `error`/`aborted` status, on timeout (10 s), or if the session ends. They are queued **behind a running execution** on the kernel's main thread, except: `interrupt()`; for Python, `complete()`, `inspect()` and `isComplete()`, which the kernel answers mid-run; for Stata, `isComplete()`; and for R, `complete()` and `inspect()` of package functions, which a helper R process answers while the session is busy (see [Kernels](../kernels.md#completion-inspection-is_complete); the reply's `metadata['jovian/answered-by']` is `'helper'`).
+```js
+const { matches } = await session.complete('mea');     // [ 'mean', … ]
+```
 
-| Method | Sends | Resolves with |
-|---|---|---|
-| `complete(code, cursorPos = code.length, { waitForCell?, timeout? })` | `complete_request` | `{ status, matches: string[], cursor_start, cursor_end, metadata }` |
-| `inspect(code, cursorPos = code.length, detailLevel = 0, { waitForCell?, timeout? })` | `inspect_request` | `{ status, found, data: { 'text/plain'?, 'text/html'? }, metadata }` |
-| `isComplete(code)` | `is_complete_request` | `{ status: 'complete' \| 'incomplete' \| 'invalid' \| 'unknown', indent? }` |
-| `kernelInfo()` | `kernel_info_request` | `{ protocol_version, implementation, implementation_version, language_info: { name, version, … }, banner, … }` |
-| `commInfo(targetName?)` | `comm_info_request` | `{ status, comms: { [commId]: { target_name } } }` |
-| `queryKernelHistory(options?)` | `history_request` | `KernelHistoryEntry[]` — see [History](../guides/history.md) |
-| `request<T>(msgType, content?, { timeout? })` | any whitelisted request/reply pair | the reply `content` |
-
-`waitForCell: false` (for as-you-type requests): when a cell is running and the answer would have to wait for it, resolve at once with nothing found and `metadata['jovian/busy'] = true` instead. `timeout` (ms, default 10 000) is how long to wait for the reply.
-
-`request()` is the generic form behind the methods above; it accepts the request types in the [whitelist](../protocol.md#client--themisto); the reply type is derived by replacing `_request` with `_reply`. It is not for `execute_request`, `input_reply` or `shutdown_request`.
-
-## What only one kernel can do: `session.r`, `session.stata`
-
-An R session (Elara) has `session.r`, an `RSession` with its packages, R's help and Shiny; a Stata session (Callisto) has `session.stata`, a `StataSession` with the dataset in its memory. For any other kernel they are `undefined`, so the type says what the session can do. (Before 0.2.11 these were the session's own methods, `session.listPackages()`, `session.stataDataset()` and so on.)
-
-## R packages (`session.r`)
-
-R sessions (Elara) only: answered by the kernel's own R code (`.jv.rpc.*` in `packages/hera/R/packages.R`, called through `rpc.R`, as Ark's `.ps.rpc.pkg_*`), which the supervisor asks (`POST /sessions/:id/r/:method`) -- except `installPackages()`, which goes through the session manager's installer (`manager.ensureRPackage()`, see [Installing R packages](../guides/environments.md)). A session loads no package of its own besides R's, so any package can be installed, updated or removed — unless the user's code has loaded it (on Windows a loaded package's DLL cannot be replaced). Repositories: `options.repos` first, then the session's own (`getOption("repos")`, CRAN's cloud mirror when unset); for `installPackages()`, then CRAN.
-
-| Method | Description |
+| Method | Resolves with |
 |---|---|
-| `r.listPackages()` | `RPackageInfo[]`: every installed package — `name`, `version`, `library`, `priority` (`base`/`recommended`/`''`), `loaded`, `attached`. |
-| `r.packagesInstalled(packages, minVersions?)` | `RPackageCheck[]`: `{ name, version (null if absent), installed }`, `installed` meaning at least `minVersions[name]`. |
-| `r.outdatedPackages(options?)` | `RPackageUpdate[]`: installed packages with a strictly newer version in the repositories (`installed`, `available`, `library`, `repository`). |
-| `r.searchPackages(query, options?)` | `RPackageSearchResult[]`: packages whose name matches `query`, an exact match first (`limit`, default 100). |
-| `r.installPackages(packages, options?)` | `RPackageInstallResult`: `{ installed: [{ name, version }], failed, warnings }` (`warnings`: why each failed). Each package is installed, or updated to the newest in the repositories, with what it needs, by `manager.ensureRPackage()` in a packages session of the manager's, not in this session; its progress arrives as the session's `stdout` events. `options.lib` chooses the library (default: the session's first). Default timeout 30 minutes. |
-| `r.removePackages(packages, options?)` | The packages removed. |
-| `loadedRPackages()` (also `r.loadedPackages()`) | `string[] \| undefined`: the packages the session has loaded now (`loadedNamespaces()`; their DLLs are in use). `undefined` when that can't be known: the kernel is running code (it may load anything), or the kernel is not Elara. Answers at once and never interrupts a running cell. The installer asks this before replacing packages. |
+| `complete(code, cursorPos?, options?)` | `{ matches, cursor_start, cursor_end, metadata }` |
+| `inspect(code, cursorPos?, detailLevel?, options?)` | `{ found, data, metadata }`: help as text, and as HTML in R |
+| `isComplete(code)` | `{ status, indent? }`: `complete`, `incomplete`, `invalid` or `unknown` |
+| `kernelInfo()` | The language and its version, the kernel and its version |
+| `commInfo(targetName?)` | The open comms |
+| `queryKernelHistory(options?)` | [What the kernel remembers](../guides/history.md#search-the-code) |
+| `request(msgType, content?, { timeout? })` | The answer to any other [allowed request](../protocol.md#client--themisto) |
 
-The quick ones are answered as a user expression of a silent execution (no output, no execution count).
+`cursorPos` is the end of the code unless you say otherwise.
+
+They wait while code runs, **except** these:
+
+| In | Answered at once |
+|---|---|
+| R | `complete()`, and `inspect()` of functions in packages ([by a second R](../kernels.md#completion-inspection-is_complete)) |
+| Python | `complete()`, `inspect()`, `isComplete()` |
+| Stata | `isComplete()` |
+
+For suggestions as you type, pass `{ waitForCell: false }`. If the answer would have to wait, you get an empty one at once, with `metadata['jovian/busy']`.
+
+They reject on an error, after 10 seconds, or when the session ends. `{ timeout }` changes the 10 seconds.
 
 ## Variables and tables (R, Python)
 
-What a variables pane and a data viewer show, for R sessions (Elara: hera's `.jv.rpc.var_list` / `var_table`, `packages/hera/R/variables.R`) and Python sessions (Carpo answers the user expressions `.jovian_variables` / `.jovian_table` itself). Each is a user expression of a silent execution, so it waits for a running cell. Stata sessions have a dataset instead (below).
+What a variables pane and a data viewer need:
 
-| Method | Description |
-|---|---|
-| `listVariables()` | `SessionVariable[]`: the objects of R's global environment or Python's `__main__` (Python: not modules, not names starting with `_`; at most 5000), sorted by name -- `{ name, type, size, summary, table }`: R's class or Python's type name, `"3 × 11"` / `"10"` / `""`, a one-line preview (`3 obs. of 11 variables`, `1.5 NA`, `f(a, b=2)`), and whether `readTable()` reads it. |
-| `readTable(name, options?)` | `TablePage`: `{ name, rowCount, columns: [{ name, type }], start, count, rowLabels, rows }` -- `count` rows (default 100, at most 100 000) from `start` (default 1) of a table: an R data frame (tibble, data.table) or matrix; a pandas DataFrame or Series, a numpy array of 1 or 2 dimensions, a polars DataFrame. Values are text as the language prints them (R: factor levels, dates, `NA`; Python: `1.0`, `NaN`, `None`); `rowLabels` are R's row names or a pandas index when they are more than the row numbers, else `null`. Anything else is an error. |
-
-```ts
+```js
 const variables = await session.listVariables();
 const page = await session.readTable('cars', { start: 1, count: 50 });
 ```
 
+| Method | Gives |
+|---|---|
+| `listVariables()` | `{ name, type, size, summary, table }` for each, at most 5000. `table`: whether `readTable()` can read it |
+| `readTable(name, options?)` | `{ rowCount, columns, rowLabels, rows, … }`: `count` rows (100, at most 100 000) from row `start` (1). Values are text |
+
+Both wait for running code. Python leaves out modules, and names that start with `_`.
+
+## R packages (`session.r`)
+
+R sessions have `session.r`. For other kernels it is `undefined`.
+
+```js
+await session.r.installPackages(['jsonlite']);
+```
+
+| Method | Does |
+|---|---|
+| `r.listPackages()` | Every installed package: `name`, `version`, `library`, `priority`, `loaded`, `attached` |
+| `r.packagesInstalled(packages, minVersions?)` | Whether each is there, and new enough |
+| `r.outdatedPackages(options?)` | Those with a newer version |
+| `r.searchPackages(query, options?)` | Those whose name matches, at most `limit` (100) |
+| `r.installPackages(packages, options?)` | Installs or updates them with what they need, into `options.lib` or the session's first library. `failed` and `warnings` say what went wrong. Progress comes as `'stdout'`. At most 30 minutes |
+| `r.removePackages(packages, options?)` | Removes them |
+| `r.loadedPackages()` | Those loaded now. `undefined` while code runs |
+
+They look in `options.repos` first, then in the session's repositories. On Windows, a package that is loaded can't be replaced.
+
+To install what your app needs before it starts, use [Installing packages](../guides/packages.md) instead.
+
+## R help (`session.r`)
+
+| Method | Gives |
+|---|---|
+| `r.helpUrl(topic, pkg?)` | The address of a help page, or `null` |
+| `r.helpServer()` | `{ port, url }` of R's help, started if need be |
+
+The pages load while the session is idle.
+
+## Shiny (`session.r`)
+
+### `r.createShiny(options): Promise<ShinyAppHandle>`
+
+Starts an app, and resolves when it takes visitors:
+
+```js
+const app = await session.r.createShiny({ appDir: 'my-app' });
+console.log(app.url);
+
+await session.interrupt();      // stops the app
+await app.done;
+```
+
+The session can do nothing else while the app runs. See the [options](types.md#shinyappoptions--shinyapphandle). To serve apps to visitors, use [Hosting](../guides/hosting.md).
+
 ## The Stata dataset (`session.stata`)
 
-Stata sessions (Callisto) only: the dataset in memory, read by the kernel itself (its Mata library and its plugin, see [Kernels](../kernels.md#the-dataset)) -- what a variables pane or a data viewer shows. Each is a user expression of a silent execution, so it waits for a running cell.
+Stata sessions have `session.stata`, with the dataset in memory:
 
-| Method | Description |
-|---|---|
-| `stata.dataset()` | `StataDataset`: `{ frame, observations, filename, changed, variables: [{ name, type, format, label, valueLabel }], valueLabels: { name: { values, labels } } }` (value labels' first 1000 values). |
-| `stata.data(options?)` | `StataDataPage`: `{ start, count, observations, variables, formatted, rows }` -- `count` observations (default 100, at most 100 000) from `start` (default 1) of `variables` (default all), `rows[i][j]` being variable `variables[j]` of observation `start + i`. Raw values are numbers, strings, `null` for the missing value `.` and, in a numeric variable, `".a"` to `".z"` for the extended ones; with `formatted: true` they are strings as Stata's Data Editor shows them (value labels, display formats: `4,099`, `02jan2020`, `Domestic`). A variable that does not exist is an error. |
-
-```ts
+```js
 const data = await session.stata.dataset();
 const page = await session.stata.data({ start: 1, count: 50, variables: ['make', 'price'], formatted: true });
 ```
 
-## The host's UI (`'ui'` event)
-
-R code using **rstudioapi** asks the application running the session — as Ark's `tools:rstudio` asks Positron. The R kernel provides the RStudio API (`.rs.api.*` in `tools:rstudio`, `packages/hera/R/ui.R`) and makes `rstudioapi::isAvailable()` say `TRUE` (`.Platform$GUI` is left alone). Each call is a `'ui'` event, `{ method, params, reply? }` (`UiRequest`):
-
-- **notifications** (no `reply`): `viewer` `{ url, height }`, `navigateToFile` `{ file, line, column }`, `documentNew`, `insertText` `{ ranges, text, id }` (ranges `{ start: { line, character }, end }` from 0), `setSelectionRanges`, `executeCommand`, `sendToConsole`, `restartSession`, `openProject`, `previewRd`;
-- **questions** (call `reply(answer)`; the cell waits for it): `showPrompt` → string, `showQuestion` → boolean, `showDialog`, `askForPassword` → string (a password input), `getActiveDocumentContext` / `getSourceEditorContext` → `{ id, path, contents: string[], selections: [{ start, end, text }] }`, `documentSave`, `documentSaveAll`, `getActiveProject`, `readPreference` `{ name }`.
-
-A question reaches the host as an `input_request` carrying `jovian_ui`, whether or not the execution has `allowStdin` (the Session always answers it: a Shiny app's `createShiny()`, which allows no input, can ask too); with no `'ui'` listener it is answered at once with no answer, which gives the R function its default (`NULL` for a prompt, `FALSE` for a question). A listener must call `reply` for every question: the R code waits for it.
-
-R code can make its own requests to the application with **`.elara.host_notify(method, params)`** (a notification) and **`.elara.host_ask(method, params, default = NULL)`** (a question, returning the answer read from JSON): the same `'ui'` events, with the application's own method names -- DataSuite's apps use `datasuite.print`, `datasuite.openChat` and `datasuite.installPackages` (datasuite.ui's `ds_host_request()`). `JOVIAN_HOST_VERSION` / `JOVIAN_HOST_MODE` set what `rstudioapi::getVersion()` / `getMode()` report (default `2025.1.0`, `desktop`).
-
-## R help (`session.r`)
-
-| Method | Description |
+| Method | Gives |
 |---|---|
-| `r.helpServer()` | `{ port, url }` of R's own help server in the session (`tools::startDynamicHelp()`), started if need be. Its pages link to each other. |
-| `r.helpUrl(topic, pkg?)` | The help server's address for a topic (`…/library/base/html/mean.html`), or `null`. |
+| `stata.dataset()` | The `variables` with their types, formats and labels, `valueLabels`, `observations`, `filename`, `changed`, `frame` |
+| `stata.data(options?)` | `count` observations (100, at most 100 000) from `start` (1). `rows[i][j]` is variable `variables[j]` of observation `start + i` |
 
-The server answers while the session is idle: Elara services R's events then (`R_ProcessEvents()`, and on Unix R's input handlers), as R's own console does while it waits for input.
-
-## Comms
-
-A *comm* is a named message stream between the client and a target registered inside the kernel (R: `.elara.CommManager$register_comm_target(name, callback)`). Carpo has no way to register targets yet, so comms are an R feature today. See [the guide](../guides/comms.md).
-
-| Method | Description |
-|---|---|
-| `openComm(targetName, data?): Promise<Comm>` | Opens a comm and returns a `Comm` object. If the kernel has no such target it answers with a `comm_close`, so the returned comm emits `'close'`. |
-| `commOpen(targetName, data?, commId?)` | Low-level: sends `comm_open`; resolves `{ commId, msgId }`. |
-| `commMsg(commId, data?)` / `commClose(commId, data?)` | Low-level: send `comm_msg` / `comm_close`; resolve with the msg id they were sent under. |
-
-**`Comm`** (`EventEmitter`)
-
-| Member | Description |
-|---|---|
-| `id`, `targetName`, `closed` | Identity and state. |
-| `send(data?): Promise<string>` | Sends a `comm_msg`. Rejects if the comm is closed. |
-| `close(data?): Promise<void>` | Sends `comm_close` (no-op if already closed) and emits `'close'`. |
-| event `'message'` `(data)` | The kernel sent a `comm_msg` on this comm. |
-| event `'close'` `(data)` | Closed by either side, **or** because the kernel restarted, exited, or the session stopped — then `data.reason` is `'kernel restarted'`, `'kernel exited'`, `'session stopped'` or `'connection lost'`. |
-
-Comms the **kernel** opens arrive as the session's `'comm'` event: `session.on('comm', (comm, data) => …)` where `data` is the `comm_open`'s payload.
+Both wait for running code. Of each value label, the first 1000 values are given.
 
 ## History
 
-| Method | Description |
+| Method | Gives |
 |---|---|
-| `getHistory(): ExecutionHistoryEntry[]` | The session's transcript, kept by the supervisor: `{ code, executionCount?, time, messages, truncated? }` per `execute()` of any client, output included. This is the `Session`'s copy of it, there at once; `attachSession()` fetches what ran before. Capped at the latest **200** entries; within an entry the stream (stdout/stderr) text is bounded to the newest **~500 000 bytes** (older stream messages are dropped and `truncated` is `true`; results, display data and errors are kept in full). Survives `restart()`, gone when the session is stopped. It is the live array — copy it if you need a snapshot. |
-| `queryKernelHistory(options?)` | What the *kernel* remembers running (inputs only; lost when the kernel restarts). See [History](../guides/history.md) for the difference. |
+| `getHistory()` | What the session ran, with its output: the latest 200. At once |
+| `queryKernelHistory(options?)` | The code only, as the kernel remembers it |
+
+[History](../guides/history.md) shows both.
 
 ## Status
 
 ### `status(): Promise<SessionStatusInfo>`
 
-What the supervisor knows about this session's kernel process right now — a plain `GET {httpBase}/sessions/{sessionId}`, so it needs no kernel round trip:
+How the session's process is, right now:
 
-```typescript
-const s = await session.status();
-// { sessionId, status: 'ready', kernelType: 'r', workingDirectory: '...', pid: 4242,
-//   memoryBytes: 88000000, heartbeat: { hasPong: true, rttMs: 0.6, sinceLastPongMs: 42, misses: 0 } }
+```js
+const { status, pid, memoryBytes, heartbeat } = await session.status();
 ```
 
-`heartbeat` is the supervisor's ZMQ ping to the kernel (about ten a second): `rttMs` is the round trip of the last answered ping, `sinceLastPongMs` how long ago that was, `misses` how many pings in a row went unanswered (`0` = healthy). The kernel answers pings from a thread of its own, separate from the one that runs code, so **the heartbeat stays live while the kernel is busy** — unlike `kernelInfo()`, which would wait for the running cell to finish. Use it as a liveness signal ("is it alive?"), not a responsiveness one ("is it free?" — that is `executionState`). `heartbeat` is `null` for a session with no client (e.g. one that has been stopped); `hasPong` is `false` until the first ping has been answered. Rejects if the supervisor cannot be reached or no longer knows the session (a stopped session is removed).
+`status` is `'starting'`, `'ready'`, `'stopped'` or `'crashed'`. `heartbeat` says whether the kernel is **alive**:
+
+| Field | |
+|---|---|
+| `misses` | Pings in a row without an answer. `0` is healthy |
+| `rttMs` | How long the last answer took |
+| `sinceLastPongMs` | How long ago that was |
+| `hasPong` | `false` until the first answer |
+
+It stays healthy while code runs. Whether the kernel is **free** is in `session.executionState`: `'idle'` or `'busy'`.
+
+`heartbeat` is `null` for a session with no client. `status()` rejects when Themisto is gone, or doesn't know the session.
+
+### Properties
+
+| Property | |
+|---|---|
+| `executionState` | `'busy'`, `'idle'`, `'starting'`, or `undefined` before the first word |
+| `isStopped` | `true` after a crash or a stop |
+| `options` | What the session runs with |
+| `info` | `{ sessionId, httpBase, wsBase }` |
 
 ## Lifecycle
 
-### `restart(options?: Partial<EngineOptions>): Promise<void>`
+| Method | |
+|---|---|
+| `restart(options?)` | A new kernel under the same id. Pass only the options that change; `undefined` clears one. Throws after `stop()` |
+| `stop()` | Ends the session for good: asked first, by force after 2 seconds without an answer |
+| `kill()` | Cuts the connection without telling Themisto. For a program on its way out |
+| `ready()` | Resolves when the connection is open. `execute()` waits for it by itself |
 
-Replaces the kernel process under the **same session id** — recovers a crashed session, or resets a healthy one (Jupyter's "Restart Kernel"). Queued and running `execute()` calls reject with `Queue cleared`; pending requests reject with `Session is restarting`; open comms emit `'close'` with reason `'kernel restarted'`.
+[Session lifecycle](../guides/sessions-lifecycle.md) says what is kept and what is lost.
 
-`options`, if given, are **merged** with the session's current options (`{ ...session.options, ...options }`) before being sent, so switching only `rHome` keeps `workingDirectory`, `rLibs`, …; `session.options` is updated. To *clear* a field, pass `undefined` or an empty string. The old kernel receives `shutdown_request{restart: true}` — you can observe the kernel's `shutdown_reply` (`restart: true`) as an event before `'restarted'` fires. Throws if the session was already stopped or killed.
+## Comms
 
-### `stop(): Promise<void>`
+`openComm(targetName, data?)` opens a line to code in R, and gives you a `Comm`. [Comms](../guides/comms.md) has examples.
 
-Sends the kernel `shutdown_request{restart: false}` through the supervisor, waits for the process to exit (force-killed after 2 s when the kernel did not answer the request -- it is stuck; one that answered is ending on its own and is given up to 12 s), waits up to 250 ms for the `shutdown_reply` to be observable, closes the socket and emits `'stopped'`. Idempotent. Pending work rejects (`Queue cleared`, `Session stopped`).
+| On a `Comm` | |
+|---|---|
+| `send(data?)` | Sends a message. Rejects when the comm is closed |
+| `close(data?)` | Closes it |
+| `id`, `targetName`, `closed` | |
+| `'message'` event, `(data)` | R sent something |
+| `'close'` event, `(data)` | It was closed. `data.reason` is `'kernel restarted'`, `'kernel exited'`, `'session stopped'` or `'connection lost'` when the session was the cause |
 
-### `kill(): void`
+A comm that R opens arrives as the session's `'comm'` event.
 
-Closes the local socket and rejects pending work **without** telling the supervisor — only for cleanup on the way out; the kernel process is not stopped by this alone (`SessionManager.killAll()` also kills the supervisor, which takes the kernels with it).
-
-### `ready(): Promise<void>`
-
-Resolves once the session's WebSocket is open and bound. `execute()` and the request methods await it for you.
+For the raw messages there are `commOpen(targetName, data?, commId?)`, `commMsg(commId, data?)` and `commClose(commId, data?)`. They resolve with the id of the message they sent. The answers are the events `'comm_open'`, `'comm_msg'` and `'comm_close'`.
 
 ## Events
 
-All are Node `EventEmitter` events on the `Session`.
+```js
+session.on('result', (text) => console.log(text));
+```
 
-| Event | Arguments | When |
+**What the code produces**
+
+| Event | You get | When |
 |---|---|---|
-| `'message'` | `JupyterMessage` | Every message from the kernel (iopub, shell, control, stdin). |
-| `'*'` | `(msgType, content)` | Same, as a catch-all. |
-| *`<msg_type>`* — e.g. `'status'`, `'execute_reply'`, `'shutdown_reply'`, `'input_request'`, `'comm_msg'`, `'display_data'`, `'update_display_data'`, `'clear_output'` | `content` | Every message also fires an event named after its `msg_type`. |
-| `'stdout'`, `'stderr'` | `text` | Streamed output (`stream` messages by `name`). |
-| `'result'` | `text` | The `text/plain` of each `execute_result` / `display_data`. |
-| `'input_request'` | `{ prompt, password }` | The kernel is blocked waiting for input; answer with `sendInputReply()`. |
-| `'comm'` | `(comm: Comm, data)` | The kernel opened a comm. |
-| `'error'` | `string` (the error's `evalue`) or `Error` | A code error in the kernel, or an internal failure handling a message. **Requires a listener.** |
-| `'exit'` | `{ reason }` | Kernel died unexpectedly (or the supervisor connection dropped). From then on `isStopped` is `true` and `execute()` rejects at once with `The session's kernel has ended (<reason>); restart() starts a new one`, instead of waiting out its timeout. The session is left recoverable via `restart()`, which clears that. Not emitted for `stop()` / `restart()`. |
-| `'restarted'` | — | `restart()` finished. |
-| `'stopped'` | — | `stop()` finished. |
-| `'requestError'` | `{ id, error }` | The supervisor refused a fire-and-forget request (a `comm_*` message) — e.g. session not found. |
+| `'stdout'`, `'stderr'` | `text` | Something was printed |
+| `'result'` | `text` | A result or plot, as text |
+| `'error'` | A `string` or `Error` | An error in the code. **Always listen** |
+| `'input_request'` | `{ prompt, password }` | The code asks something. Answer with `sendInputReply()` |
+| `'comm'` | `comm, data` | R opened a comm |
+| `'ui'` | `{ method, params, reply? }` | R code asks your app something: see [below](#the-hosts-ui-ui-event) |
+| `'debug_event'` | The event | The [debugger](../guides/debugging.md) says something |
+
+**What happens to the session**
+
+| Event | You get | When |
+|---|---|---|
+| `'exit'` | `{ reason }` | The kernel or the connection died. Never after `stop()` or `restart()` |
+| `'restarted'` | | It has a new kernel |
+| `'stopped'` | | `stop()` is done |
+| `'requestError'` | `{ id, error }` | Themisto refused a message |
+
+**Everything**
+
+| Event | You get | When |
+|---|---|---|
+| `'message'` | [`JupyterMessage`](types.md#messages) | Any message from the kernel |
+| `'*'` | `msgType, content` | The same |
+| `'display_data'`, `'status'`, … | `content` | A message of that type |
+
+## The host's UI (`'ui'` event)
+
+R code that uses **rstudioapi** can talk to your app, as it does to RStudio: open a file, show a dialog, ask for a password.
+
+```js
+session.on('ui', ({ method, params, reply }) => {
+    if (method === 'showQuestion') reply(confirm(params.message));
+    else reply?.(null);
+});
+```
+
+**Requests with a `reply` are questions**, and R waits until you call it. So answer every one. If you don't listen to `'ui'` at all, R gets a default answer at once.
+
+| Questions | Answer with |
+|---|---|
+| `showPrompt`, `askForPassword` | A string |
+| `showQuestion` | `true` or `false` |
+| `getActiveDocumentContext`, `getSourceEditorContext` | `{ id, path, contents, selections: [{ start, end, text }] }` |
+| `showDialog`, `documentSave`, `documentSaveAll`, `getActiveProject`, `readPreference` | |
+
+| Notifications | With |
+|---|---|
+| `viewer` | `{ url, height }` |
+| `navigateToFile` | `{ file, line, column }` |
+| `insertText` | `{ ranges, text, id }`, lines and characters from 0 |
+| `documentNew`, `setSelectionRanges`, `executeCommand`, `sendToConsole`, `restartSession`, `openProject`, `previewRd` | |
+
+**Your own requests.** From R, `.elara.host_notify(method, params)` tells your app something. `.elara.host_ask(method, params, default = NULL)` asks, and returns the answer. They arrive as the same event, with the names you choose.
+
+`JOVIAN_HOST_VERSION` and `JOVIAN_HOST_MODE` set what `rstudioapi::getVersion()` and `getMode()` say.

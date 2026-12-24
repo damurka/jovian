@@ -1,46 +1,75 @@
 # Debugging R code
 
-R sessions (Elara) have a debugger, on R's own `browser()` — as Ark's is — spoken through the **Jupyter debug protocol** (JEP 47): Debug Adapter Protocol requests in `debug_request` messages, sent with `session.debugRequest(command, args)`, and DAP events in `debug_event` messages, which arrive as the session's `'debug_event'` events. JupyterLab's and VS Code's notebook debuggers speak it; a host can also drive it directly. `kernelInfo()` reports `debugger: true`.
+Stop R code at a line, look at its variables, and step on.
 
-Debug requests go over the control channel, so they are answered while a cell runs, and while it is stopped at a breakpoint.
+**In JupyterLab or VS Code** you need nothing from this page. [Install the R kernel there](jupyter.md), and use the debugger of the notebook.
 
-## The flow
+**In your own app**, read on. You send requests of the [Debug Adapter Protocol](https://microsoft.github.io/debug-adapter-protocol/), the one VS Code uses, and R answers.
+
+## Stop at a breakpoint
+
+This stops at line 2, shows the variables, and lets the code go on. Save it as `debug.mjs`:
 
 ```js
-await session.debugRequest('initialize', { adapterID: 'r' });
-await session.debugRequest('attach');                       // 'initialized' event
-const { body: info } = await session.debugRequest('debugInfo');
-// cells are run from files named info.tmpFilePrefix + murmur2(code, info.hashSeed) + info.tmpFileSuffix
-const { body: { sourcePath } } = await session.debugRequest('dumpCell', { code });
-await session.debugRequest('setBreakpoints', { source: { path: sourcePath }, breakpoints: [{ line: 2 }] });
-await session.debugRequest('configurationDone');
+import { SessionManager } from '@damurka/jovian';
 
-session.on('debug_event', async (event) => {
-    if (event.event !== 'stopped') return;                  // reason: 'breakpoint', 'step' or 'pause'
-    const { body: { stackFrames } } = await session.debugRequest('stackTrace', { threadId: 1 });
-    const { body: { scopes } } = await session.debugRequest('scopes', { frameId: stackFrames[0].id });
-    const { body: { variables } } = await session.debugRequest('variables', { variablesReference: scopes[0].variablesReference });
-    await session.debugRequest('next', { threadId: 1 });    // or continue, stepIn, stepOut
+const manager = new SessionManager();
+const session = await manager.createSession({ kernelType: 'r' });
+session.on('error', () => {});
+const debug = async (command, args) => (await session.debugRequest(command, args)).body;
+
+const code = 'x <- 20\ny <- x + 1\ny * 2';
+
+// 1. Start, and say where to stop
+await debug('initialize', { adapterID: 'r' });
+await debug('attach');
+const { sourcePath } = await debug('dumpCell', { code });
+await debug('setBreakpoints', { source: { path: sourcePath }, breakpoints: [{ line: 2 }] });
+await debug('configurationDone');
+
+// 2. When it stops, look around and go on
+session.on('debug_event', async ({ event }) => {
+    if (event !== 'stopped') return;
+    const { stackFrames } = await debug('stackTrace', { threadId: 1 });
+    console.log('stopped at line', stackFrames[0].line);
+    const { scopes } = await debug('scopes', { frameId: stackFrames[0].id });
+    const { variables } = await debug('variables', { variablesReference: scopes[0].variablesReference });
+    for (const { name, value } of variables) console.log(name, '=', value);
+    await debug('continue', { threadId: 1 });
 });
-session.execute(code);
+
+// 3. Run the code
+await session.execute(code, { timeout: 0 });
+await debug('disconnect');
+await manager.stopAll();
 ```
 
-## What is supported
+```text
+stopped at line 2
+x = 20
+```
 
-| Request | |
+To step instead of going on, send `next` (the next line), `stepIn` (into the function) or `stepOut` (out of it).
+
+## Requests
+
+| To | Send |
 |---|---|
-| `initialize`, `attach`, `configurationDone`, `disconnect` | Start and end debugging. `disconnect` clears the breakpoints and lets a stopped cell go on. |
-| `debugInfo` | `isStarted`, `hashMethod` (`Murmur2`), `hashSeed`, `tmpFilePrefix`, `tmpFileSuffix` (`.r`), `breakpoints`, `stoppedThreads`. |
-| `dumpCell` | Writes a cell's code to the file it is run from while debugging; `{ sourcePath }`. |
-| `setBreakpoints` | Per file. A breakpoint in a function defined in a cell becomes R's own (`utils::setBreakpoint()`, a `trace()` calling `browser()`), set again after every cell; one on a line of the cell's own code stops before that top-level expression (the cell is then run as one `{ }` block, which R can step through). |
-| `threads` | One thread, `R` (id 1). |
-| `stackTrace` | The calls being debugged, innermost first, each with its file and line, down to `<cell>`. |
-| `scopes`, `variables` | `Locals` (the frame's environment) and `Globals`; lists, environments and long vectors can be opened. |
-| `evaluate` | An expression evaluated in a frame (`frameId`) or the global environment; its printed value. |
-| `continue`, `next`, `stepIn`, `stepOut` | R's browser commands `c`, `n`, `s`, `f`. |
-| `pause` | Interrupts the running cell, which stops in `browser()` there (reason `pause`). |
-| `source`, `inspectVariables` | A file's text; the global environment's variables. |
+| Start and end | `initialize`, `attach`, `configurationDone`, `disconnect` |
+| Say where to stop | `dumpCell` for the file of a cell, then `setBreakpoints` |
+| Go on | `continue`, `next`, `stepIn`, `stepOut` |
+| Stop code that runs | `pause` |
+| See where it is | `stackTrace` |
+| See variables | `scopes`, then `variables`. Lists and long vectors can be opened |
+| Work out an expression | `evaluate`, with a `frameId` or in the global environment |
+| Read more | `debugInfo`, `source`, `threads`, `inspectVariables` |
 
-Events: `initialized`, `stopped` (`reason`, `threadId: 1`), `continued`.
+The events are `initialized`, `stopped` and `continued`. The `reason` of `stopped` is `breakpoint`, `step` or `pause`.
 
-While debugging, `browser()`'s own lines (`Called from:`, `debug at …`) are not shown: they tell the debugger where R is. An `interrupt()` while stopped quits the browser, and so the cell. With no debugger attached, a `browser()` prompt is an ordinary `input_request`, as before.
+## Good to know
+
+- R answers these requests while code runs, and while it is stopped.
+- `interrupt()` at a breakpoint ends the cell.
+- `disconnect` clears the breakpoints, and a stopped cell goes on.
+- With no debugger attached, `browser()` in R code asks its question as [interactive input](interactive-input.md).
+- A notebook app may work out a cell's file itself: `tmpFilePrefix`, then the Murmur2 hash of the code with `hashSeed`, then `tmpFileSuffix`. All three are in `debugInfo`.

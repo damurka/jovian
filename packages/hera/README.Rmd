@@ -19,11 +19,12 @@ knitr::opts_chunk$set(
 <!-- badges: start -->
 <!-- badges: end -->
 
-hera is the R side of the Elara Jupyter kernel (part of
-[Jovian](https://github.com/damurka/jovian) -- originally adapted from
-[xeus-r](https://github.com/jupyter-xeus/xeus-r)'s own R companion package):
-running cells, rich output, plots, completion, inspection, comms, the
-variables and data viewer, the debugger and the RStudio API.
+hera is the R code of Elara, the R kernel of
+[Jovian](https://github.com/damurka/jovian). It runs cells and makes rich
+output and plots. It answers completion, help and comms. The list of
+variables, the data viewer, the debugger and the RStudio API are its work too.
+
+It began as the R package of [xeus-r](https://github.com/jupyter-xeus/xeus-r).
 
 ## Not a package to install
 

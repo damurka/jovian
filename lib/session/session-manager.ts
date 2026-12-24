@@ -113,17 +113,11 @@ function replyTypeOf(requestType: string): string {
 }
 
 /**
- * One R session running in its own OS process (elara, spawned and
- * supervised by themisto -- see lib/session/supervisor-client.ts),
- * proxying execute()/createShiny()/stop() over a per-session WebSocket. The
- * supervisor is the only process in this tree that ever links a native ZMQ
- * binding; this class only ever does plain HTTP/WS, so it's safe to run
- * inside Electron/VS Code's Shared Process without any native-addon-loading
- * concerns.
+ * A session: one kernel, in a process of its own. SessionManager.createSession() gives you one.
  *
- * It is a thin client: the queue, timeouts, interrupts and history are the
- * supervisor's (native/src/themisto/cell_queue.hpp), the same for every
- * language. What is here turns its frames into events and promises.
+ * It is a thin client. The queue, timeouts, interrupts and history are Themisto's (native/src/themisto/cell_queue.hpp),
+ * the same for every language. This turns its frames into events and promises. It speaks only HTTP and WebSocket, so it
+ * needs no native module and can run anywhere in Electron or VS Code.
  */
 export class Session extends EventEmitter {
     private debugSeq = 0;

@@ -18,9 +18,8 @@ export interface CommTransport {
  * the session's `'comm'` event (kernel-initiated, e.g. R calling
  * `CommManager$new_comm()` then `$open()`).
  *
- * Events: `'message'` (data) for every comm_msg the kernel sends over it and
- * `'close'` (data) once it is closed by either side -- or because the kernel
- * restarted or the session ended, in which case `data.reason` says so.
+ * Events: `'message'` with the data the kernel sends, and `'close'` when either side closed it. If the kernel restarted
+ * or the session ended, `data.reason` says so.
  */
 export class Comm extends EventEmitter {
     private isClosed = false;
