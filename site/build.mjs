@@ -145,8 +145,19 @@ const ICONS = {
 };
 const withIcons = (body) => body.replace(/(<a class="header-link"[^>]*)>(npm|GitHub)<\/a>/g, (_, link, name) => `${link} aria-label="Jovian on ${name}" title="${name}"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="${ICONS[name]}"/></svg></a>`);
 
-const credited = (body, route) => withIcons(body).replace(/<\/main>/, '<footer class="credit">Made with <a href="https://github.com/damurka/docly-js">Docly</a></footer></main>')
-    .replace(/<\/body>/, (end) => route === 'get-started/troubleshooting' ? `<script src="${BASE}/find.js?v=${hashOf('find.js')}"></script>${end}` : end);
+/** On a phone the switch of the theme is in the menu, where there is room for it. */
+const THEME_ITEM = '<button class="menu-item theme-item" data-action="theme"><span class="to-dark">Dark mode</span><span class="to-light">Light mode</span></button>';
+const withTheme = (body) => body.replace(/(<div class="menu-pop">)(?=<a [^>]*href="[^"]*\/changelog")/, `$1${THEME_ITEM}`);
+
+/** Where Docly has no sidebar (the home page, 404), a narrow window has the changelog's: every page of the site. */
+const everyPage = /<nav class="sidebar"[\s\S]*?<\/nav>/.exec((await get('changelog')).toString())[0]
+    .replace('class="sidebar"', 'class="sidebar narrow-only"').replace(/<div class="nav-section static"><div class="nav-heading">Overview<[\s\S]*?<\/ul><\/div>/, '')
+    // (without its own mark, and the group of the changelog and an API that there is none of here)
+    .replace(/(<div class="nav-section static">(?:(?!<div class="nav-section)[\s\S])*)(?=<\/nav>$)/, '').replace(/class="nav-link active"/g, 'class="nav-link"');
+const withSidebar = (body) => body.includes('<nav class="sidebar') ? body : body.replace(/(?=<main )/, () => everyPage);
+
+const credited = (body, route) => withSidebar(withTheme(withIcons(body))).replace(/<li><a [^>]*><span class="label">API reference<\/span><\/a><\/li>/, '').replace(/<\/main>/, '<footer class="credit">Made with <a href="https://github.com/damurka/docly-js">Docly</a></footer></main>')
+    .replace(/<\/body>/, (end) => `${['menu.js', ...route === 'get-started/troubleshooting' ? ['find.js'] : []].map((name) => `<script src="${BASE}/${name}?v=${hashOf(name)}"></script>`).join('')}${end}`);
 
 rmSync(OUT, { recursive: true, force: true });
 const html = new Map();
