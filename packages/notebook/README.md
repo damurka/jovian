@@ -1,6 +1,6 @@
 # @damurka/jovian-notebook
 
-A notebook page for the browser. Themisto serves it (`themisto --notebook`, [guide](../../docs/guides/notebook.md)); it speaks only the Jupyter Server's own API, so it works on one of those as well. It is published in the platform packages (`bin/notebook`), not on its own.
+A notebook page for the browser. Themisto serves it (`themisto --notebook`, [guide](https://jovian.damurka.com/get-started/notebook)); it speaks only the Jupyter Server's own API, so it works on one of those as well. It is published in the platform packages (`bin/notebook`), not on its own.
 
 ```bash
 npm ci

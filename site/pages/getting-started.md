@@ -2,7 +2,7 @@
 
 In a few minutes you go from an empty folder to R and Python answering your own program.
 
-You need Node.js 22.13 or newer, and R or Python. [Install](../README.md#install) has the details.
+You need Node.js 22.13 or newer, and R or Python. [Install](install.md) has the details.
 
 ## 1. Make a project
 

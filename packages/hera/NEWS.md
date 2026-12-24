@@ -17,7 +17,7 @@
 * `host_notify()` and `host_ask()`: requests from R code to the application running the session (a Shiny app asking its host to print, say), through Jovian's Session `'ui'` event; `host_ask()` waits for the answer, also while a cell runs.
 * The same plot drawn again in a new cell (`plot(1:10)` run twice) is sent again: a new page is a new plot even when it draws what the last one did.
 
-* A debugger, on R's own browser(), through the Jupyter debug protocol (JEP 47; `docs/guides/debugging.md`): breakpoints in functions (R's `setBreakpoint()`) and on a cell's own lines, the call stack with files and lines, variables, evaluating in a frame, stepping (next, step in, step out), continue and pause. Debug requests are answered while a cell runs or is stopped (on the control channel).
+* A debugger, on R's own browser(), through the Jupyter debug protocol (JEP 47; `site/pages/guides/debugging.md`): breakpoints in functions (R's `setBreakpoint()`) and on a cell's own lines, the call stack with files and lines, variables, evaluating in a frame, stepping (next, step in, step out), continue and pause. Debug requests are answered while a cell runs or is stopped (on the control channel).
 * The RStudio API for rstudioapi (`tools:rstudio`, `.rs.api.*`): requests to the host's UI -- open a file, show a URL, prompts, questions, the editor's context -- as Jovian's Session 'ui' events; `rstudioapi::isAvailable()` is TRUE.
 * Package management for a frontend (`.jv.rpc.pkg_list`, `is_installed`, `pkg_outdated`, `pkg_search`, `install_packages`, `remove_packages`) and R's help server (`.jv.rpc.help_server`, `help_url`), served while the session is idle.
 

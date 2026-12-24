@@ -78,7 +78,7 @@ interface Run {
     reject: (error: Error) => void;
 }
 
-// How an execution ended, as the supervisor says it (docs/protocol.md).
+// How an execution ended, as the supervisor says it (site/pages/protocol.md).
 interface ExecutedFrame {
     status: 'ok' | 'error' | 'aborted' | 'timeout' | 'failed';
     executionCount?: number;
@@ -945,7 +945,7 @@ export class Session extends EventEmitter {
      * The Jupyter debug protocol (JEP 47): a Debug Adapter Protocol request (`command`, `args`), sent as a
      * debug_request on the control channel -- so also while a cell runs or is stopped at a breakpoint -- and its DAP
      * response. The kernel's DAP events ("stopped", "continued", ...) arrive as 'debug_event' events. R sessions
-     * (Elara) have a debugger: see docs/guides/debugging.md.
+     * (Elara) have a debugger: see site/pages/guides/debugging.md.
      */
     async debugRequest<T = any>(command: string, args: Record<string, unknown> = {}, options: { timeout?: number | undefined } = {}): Promise<DapResponse<T>> {
         this.debugSeq += 1;
@@ -1135,7 +1135,7 @@ export class SessionManager {
     }
 
     /**
-     * Anything else of the supervisor's HTTP API (docs/protocol.md), which starts if it isn't running:
+     * Anything else of the supervisor's HTTP API (site/pages/protocol.md), which starts if it isn't running:
      * `request('GET', '/hosting/apps')`. Resolves with the JSON answer; rejects with the supervisor's reason.
      */
     async request<T = any>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T> {

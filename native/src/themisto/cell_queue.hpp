@@ -20,7 +20,7 @@ namespace themisto
 {
     // What a session's clients have asked it to run, one at a time, whoever asked: the next goes to the kernel only
     // when the one before is finished. So a client need not wait, time, interrupt or count anything itself: it sends
-    // all it has, and is told once how each ended (an "executed" frame, see docs/protocol.md).
+    // all it has, and is told once how each ended (an "executed" frame, see site/pages/protocol.md).
     //
     // An execution is finished once the kernel has replied *and* said it is idle: the two come on different channels,
     // and only what comes before the idle is all of its output.

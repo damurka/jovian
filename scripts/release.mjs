@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Stages the npm packages under dist/release/. Nothing here publishes; see
-// docs/releasing.md and .github/workflows/release.yml.
+// site/pages/releasing.md and .github/workflows/release.yml.
 //
 //   node scripts/release.mjs main     --version 0.1.0
 //   node scripts/release.mjs platform --version 0.1.0 [--target win32-x64] [--from dist/native/Release] [--page dist/notebook]
@@ -26,7 +26,7 @@ export const TARGETS = {
     'linux-arm64': { os: 'linux', cpu: 'arm64' },
     'darwin-x64': { os: 'darwin', cpu: 'x64' },
     'darwin-arm64': { os: 'darwin', cpu: 'arm64' }
-    // Not supported (see docs/releasing.md): win32-arm64, because R for Windows on
+    // Not supported (see site/pages/releasing.md): win32-arm64, because R for Windows on
     // ARM64 is experimental and not on CRAN; linux-armhf, which needs a 32-bit ARM
     // build and test setup that GitHub's runners cannot provide.
 };
@@ -59,7 +59,7 @@ function common(version) {
         license: 'MIT',
         author: 'David Kariuki',
         repository: { type: 'git', url: `git+${REPOSITORY}.git` },
-        homepage: `${REPOSITORY}#readme`,
+        homepage: 'https://jovian.damurka.com/',
         bugs: { url: `${REPOSITORY}/issues` },
         publishConfig: { access: 'public', provenance: true }
     };
@@ -85,7 +85,7 @@ export function mainManifest(version) {
             './package.json': './package.json'
         },
         engines: { node: '>=22.13.0' },
-        files: ['lib', 'docs', 'README.md', 'CHANGELOG.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md'],
+        files: ['lib', 'README.md', 'CHANGELOG.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md'],
         optionalDependencies
     };
 }
@@ -128,7 +128,6 @@ export function stageMain(version, out = OUT) {
 
     // hera, the R kernel's own R code, is built into elara: nothing of it ships here.
 
-    cpSync(join(ROOT, 'docs'), join(dir, 'docs'), { recursive: true });
     cpSync(join(ROOT, 'README.md'), join(dir, 'README.md'));
     cpSync(join(ROOT, 'CHANGELOG.md'), join(dir, 'CHANGELOG.md'));
     cpSync(join(ROOT, 'LICENSE'), join(dir, 'LICENSE'));

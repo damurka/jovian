@@ -1,4 +1,4 @@
-# For TSAN_OPTIONS=suppressions=... (docs/development.md). Only what is known not to be a fault of ours.
+# For TSAN_OPTIONS=suppressions=... (site/pages/development.md). Only what is known not to be a fault of ours.
 
 # libstdc++'s std::regex: each character's narrow() is kept in a one-byte cache of the locale, without a lock.
 # Every thread writes the same value there.

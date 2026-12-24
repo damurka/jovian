@@ -75,7 +75,7 @@ jobs:
           path: dist/notebook
           if-no-files-found: error
 
-      # Fails on a link that leads nowhere, a page of docs/ with no place in site/nav.mjs, an export with no page
+      # Fails on a link that leads nowhere, a page of site/pages/ with no place in site/nav.mjs, an export with no page
       - name: The documentation site (build, links)
         run: npm run build:site
 
@@ -126,7 +126,7 @@ jobs:
           - { target: linux-arm64,  os: ubuntu-24.04-arm }
           - { target: darwin-arm64, os: macos-latest }
           - { target: darwin-x64,   os: macos-15-intel }
-          # Not supported (docs/releasing.md): win32-arm64 (R for Windows on ARM64 is
+          # Not supported (site/pages/releasing.md): win32-arm64 (R for Windows on ARM64 is
           # experimental and not on CRAN) and linux-armhf (32-bit ARM; GitHub has no
           # runner that can run 32-bit ARM code).
 
@@ -223,13 +223,13 @@ jobs:
       - name: Run native tests (ctest)
         run: ctest --test-dir dist/native -C Release --output-on-failure --timeout 180
 
-      # Said where it is read, not only in docs/releasing.md: a green run does not cover Stata.
+      # Said where it is read, not only in site/pages/releasing.md: a green run does not cover Stata.
       - name: Note what this run could not test
         shell: bash
         run: |
           {
             echo "### Not covered on ${{ matrix.target }}"
-            echo "**Stata (Callisto):** CI has no licensed Stata, so callisto_test's Stata cases were skipped here and the Stata integration test does not run. Before a release, run them on a machine with Stata: \`STATA_HOME=... ctest --test-dir dist/native -C Release -R CallistoTest\` and \`STATA_HOME=... npm run test:integration\` (docs/releasing.md)."
+            echo "**Stata (Callisto):** CI has no licensed Stata, so callisto_test's Stata cases were skipped here and the Stata integration test does not run. Before a release, run them on a machine with Stata: \`STATA_HOME=... ctest --test-dir dist/native -C Release -R CallistoTest\` and \`STATA_HOME=... npm run test:integration\` (site/pages/releasing.md)."
           } >> "$GITHUB_STEP_SUMMARY"
 
       # tar keeps the kernels' executable bit, which an artifact on its own loses (relative paths: Windows' GNU tar

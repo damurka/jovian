@@ -1,7 +1,7 @@
 name: Release
 
 # Publishes @damurka/jovian and its per-platform packages to npm.
-# See docs/releasing.md. Push a tag `vX.Y.Z` (matching the version you want to
+# See site/pages/releasing.md. Push a tag `vX.Y.Z` (matching the version you want to
 # publish) to release; run it by hand (workflow_dispatch) to build, test and
 # smoke-test everything without publishing.
 #
@@ -55,7 +55,7 @@ jobs:
       # (>= 11.5.1) trades this job's OIDC identity for a credential. The
       # packages are published straight away (no staged queue to approve), with
       # provenance. The very first version of a new package is published by hand
-      # (docs/releasing.md), since a trusted publisher can only be registered on
+      # (site/pages/releasing.md), since a trusted publisher can only be registered on
       # a package that exists.
       - name: Update npm
         run: npm install -g npm@latest && npm --version
@@ -78,7 +78,7 @@ jobs:
               # a re-run after a partial publish: this one is out already
               echo "$name@$version is already published, skipped"
             elif grep -q E404 <<< "$out" && ! npm view "$name" version > /dev/null 2>&1; then
-              echo "::error::$name is not on npm yet: publish its first version by hand (docs/releasing.md), register this workflow as its trusted publisher, then re-run."
+              echo "::error::$name is not on npm yet: publish its first version by hand (site/pages/releasing.md), register this workflow as its trusted publisher, then re-run."
               exit 1
             else
               npm publish "./$f" --access public --provenance "${TAG_ARGS[@]}"

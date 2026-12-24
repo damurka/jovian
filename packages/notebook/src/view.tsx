@@ -91,7 +91,7 @@ function FindBar({ wanted, setWanted, matches, at, go, replace, onClose }: {
 /** Cells that were cut or copied: for any notebook opened in this tab. */
 let clipboard: readonly Cell[] = [];
 
-const GUIDE = 'https://github.com/damurka/jovian/blob/main/docs/guides/notebook.md';
+const GUIDE = 'https://jovian.damurka.com/get-started/notebook';
 const MANUALS: Record<string, string> = { r: 'https://cran.r-project.org/manuals.html', python: 'https://docs.python.org/3/', stata: 'https://www.stata.com/features/documentation/' };
 const LANGUAGES: Record<string, string> = { r: 'R', python: 'Python', stata: 'Stata' };
 

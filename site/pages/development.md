@@ -10,7 +10,7 @@ Change something in Jovian, test it, and open a pull request. First [build it fr
 | `native/`, the C++ | `npm run build:native` | `npm test` |
 | `packages/hera/`, the R code | `npm run build:native` | `npm run test:hera`, then `npm run test:integration` |
 | `packages/notebook/`, the notebook page | `npm run build:notebook` | `npm test` and `npm run test:browser`, in that folder |
-| `docs/` or `site/` | `npm run build:site` | [The preview](#the-documentation-site) |
+| `site/` | `npm run build:site` | [The preview](#the-documentation-site) |
 
 Before you open a pull request:
 
@@ -38,7 +38,7 @@ To try your change by hand, use the [playground](guides/playground.md).
 | `examples/` | Examples to run |
 | `tools/` | The playground, and the kernelspec generator |
 | `scripts/` | What the `npm run` commands do |
-| `docs/`, `site/` | This documentation, and what makes the site of it |
+| `site/` | This documentation (`pages/`), and what makes the site of it |
 | `dist/` | Everything that is built. Not in Git |
 
 ## Tests
@@ -154,14 +154,15 @@ GitHub builds and tests it on Windows x64, Linux x64 and arm64, and macOS x64 an
 
 ## The documentation site
 
-<https://damurka.github.io/jovian/> is made from the files on GitHub: `docs/`, parts of `README.md`, `CHANGELOG.md`, and the comments in `lib/`. [`site/`](../site) makes it, with [Docly](https://github.com/damurka/docly-js).
+<https://jovian.damurka.com/> is made from `site/pages/`, `CHANGELOG.md`, a few other files and the comments in `lib/`. [`site/`](..) makes it, with [Docly](https://github.com/damurka/docly-js).
 
 ```sh
 npm run build:site               # to dist/site; fails on a link that leads nowhere
-npm --prefix site run preview    # http://127.0.0.1:4180/jovian/
+npm --prefix site run preview    # http://127.0.0.1:4180/
 ```
 
-- Write links as they work on GitHub. The build turns them into links of the site.
+- Between pages, link to the file. The build turns that into a link of the site.
+- From elsewhere, such as the README, link to the site. The build checks those, too.
 - A new page needs a place in `site/nav.mjs`.
 - The look is in `site/assets/theme.css`, and the home page in `site/home.md`.
 - A change on `main` is published by `.github/workflows/site.yml`.

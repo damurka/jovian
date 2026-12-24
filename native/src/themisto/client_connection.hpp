@@ -19,7 +19,7 @@ namespace themisto
     public:
         enum class Protocol
         {
-            Native,  // Themisto's own: docs/protocol.md, section 3
+            Native,  // Themisto's own: site/pages/protocol.md, section 3
             Jupyter  // a Jupyter Server's /api/kernels/<id>/channels
         };
 

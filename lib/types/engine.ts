@@ -56,7 +56,7 @@ export interface SessionManagerOptions {
     history?: { folder: string; days?: number | undefined } | undefined;
     /**
      * Shiny apps to serve to visitors: a folder of them, or a JSON file that says which there are
-     * (docs/guides/hosting.md). They are at `<httpBase>/apps/<name>/`.
+     * (site/pages/guides/hosting.md). They are at `<httpBase>/apps/<name>/`.
      */
     apps?: string | undefined;
 }
@@ -185,7 +185,7 @@ export interface EngineOptions {
     /**
      * Only used when kernelType is 'ark' -- Posit's Ark R kernel (the one in
      * Positron), run by the same supervisor instead of Elara: an experiment,
-     * see docs/kernels.md. The ark executable; found from $ARK_PATH, Positron's
+     * see site/pages/kernels.md. The ark executable; found from $ARK_PATH, Positron's
      * install, or ark on PATH when omitted. R comes from rHome, as for 'r'.
      */
     arkPath?: string | undefined;

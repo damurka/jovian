@@ -72,7 +72,7 @@ Set these before you start it:
 
 ## Change the playground
 
-It is a Next.js app in [`tools/playground`](../../tools/playground):
+It is a Next.js app in [`tools/playground`](../../../tools/playground):
 
 | In | Is |
 |---|---|

@@ -1,6 +1,6 @@
 # A wrapper in another language
 
-Use Jovian from Python, C#, Go or anything else with HTTP and JSON. Themisto does the work, so a wrapper is small: [the one in Python](../../examples/README.md#a-client-in-python) is about a hundred lines.
+Use Jovian from Python, C#, Go or anything else with HTTP and JSON. Themisto does the work, so a wrapper is small: [the one in Python](../../../examples/README.md#a-client-in-python) is about a hundred lines.
 
 ## Try it with curl
 

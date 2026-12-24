@@ -25,15 +25,15 @@ target_link_libraries(your_target PRIVATE adrastea)
 
 Its headers, definitions and libraries come along. This is the only way for now: there is no installed package for `find_package()`.
 
-The public headers are in [`native/include/adrastea/`](../native/include/adrastea).
+The public headers are in [`native/include/adrastea/`](../../native/include/adrastea).
 
 ## Write a kernel for another language
 
-1. **Make a class** from [`adrastea::Interpreter`](../native/include/adrastea/interpreter.hpp), and write its `*Impl()` methods: `configureImpl`, `executeRequestImpl`, `completeRequestImpl`, `kernelInfoRequestImpl` and so on.
+1. **Make a class** from [`adrastea::Interpreter`](../../native/include/adrastea/interpreter.hpp), and write its `*Impl()` methods: `configureImpl`, `executeRequestImpl`, `completeRequestImpl`, `kernelInfoRequestImpl` and so on.
 2. **Register it** with `adrastea::registerInterpreter(this)`, before anything calls `getInterpreter()`.
 3. **Write a `main()`** that reads the arguments into a `KernelConfiguration`, makes your interpreter, and runs `adrastea::Kernel::start()`.
 
-Read Carpo first, it is the easiest: [`interpreter_py.cpp`](../native/src/carpo/interpreter_py.cpp) for the class, `carpo.cpp` for `main()`. Python is loaded while it runs, not linked, so one build works with every version.
+Read Carpo first, it is the easiest: [`interpreter_py.cpp`](../../native/src/carpo/interpreter_py.cpp) for the class, `carpo.cpp` for `main()`. Python is loaded while it runs, not linked, so one build works with every version.
 
 ### What `executeRequestImpl` must do
 

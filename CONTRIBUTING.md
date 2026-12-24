@@ -4,14 +4,14 @@ Thanks for helping. Bug reports, fixes, docs and new ideas are all welcome.
 
 | You want to | Do this |
 |---|---|
-| Report a bug, or ask something | Look in [Troubleshooting](docs/troubleshooting.md), then [open an issue](https://github.com/damurka/jovian/issues/new/choose) |
+| Report a bug, or ask something | Look in [Troubleshooting](https://jovian.damurka.com/get-started/troubleshooting), then [open an issue](https://github.com/damurka/jovian/issues/new/choose) |
 | Fix something small, or the docs | Send a pull request |
 | Add an option or a platform, or change how it works | Open an issue first, so that we agree before you write code |
 | Report a security problem | Use the repository's **Security** tab, not an issue |
 
 ## Your first change
 
-**1. Build it.** You need a C++ compiler, CMake, vcpkg, Node.js and R. [Building from source](docs/building.md) says how to get them.
+**1. Build it.** You need a C++ compiler, CMake, vcpkg, Node.js and R. [Building from source](https://jovian.damurka.com/contributing/building) says how to get them.
 
 ```sh
 npm install
@@ -19,7 +19,7 @@ npm run build
 npm test
 ```
 
-**2. Make a branch, and change something.** [Development](docs/development.md) says what to run after each kind of change.
+**2. Make a branch, and change something.** [Development](https://jovian.damurka.com/contributing/development) says what to run after each kind of change.
 
 **3. Add a test.** Every change in what Jovian does needs one. Use the simplest kind that can catch the bug: C++, TypeScript without kernels, or real sessions.
 
@@ -47,7 +47,7 @@ npm test
 
 ## Changing the C++
 
-Read [Architecture](docs/architecture/overview.md) first. Two things matter most:
+Read [Architecture](https://jovian.damurka.com/contributing/architecture) first. Two things matter most:
 
 - **ZeroMQ sockets are not made for several threads.** One that two threads use needs a lock, as `DealerChannel` has.
 - **R and Python run on one thread.** Call them from nowhere else.
@@ -58,7 +58,7 @@ TypeScript is strict, with ES modules and `.js` in imports. C++ is C++23.
 
 ## Versions
 
-You don't change them. A maintainer [releases](docs/releasing.md) by pushing a tag.
+You don't change them. A maintainer [releases](https://jovian.damurka.com/contributing/releasing) by pushing a tag.
 
 ## Licence
 

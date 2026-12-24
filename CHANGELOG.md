@@ -1,7 +1,7 @@
 # Changelog
 
 What each release of `@damurka/jovian` (and its platform packages, released together) changed for someone using it.
-Versions come from tags (`docs/releasing.md`); the newest is first.
+Versions come from tags ([how](https://jovian.damurka.com/contributing/releasing)); the newest is first.
 
 ## Unreleased
 
@@ -9,11 +9,11 @@ Nothing yet.
 
 ## 0.3.0 (24 December 2026)
 
-- **The documentation is a site**, <https://damurka.github.io/jovian/>, with search and a reference of everything the package exports. "Getting started" begins with `npm install`, and "Troubleshooting" finds the fix for an error you paste.
+- **The documentation is a site**, <https://jovian.damurka.com/>, with search and a reference of everything the package exports. "Getting started" begins with `npm install`, and "Troubleshooting" finds the fix for an error you paste. The package no longer has a copy of the docs in it.
 - **Several clients can share a kernel.** All see its output, and a reply goes to whoever asked. Output while nobody is connected is kept, up to 64 MB, for the next client. A restart or stop by one is told to the others: `Session` emits `'restarted'` or `'exit'`.
 - **Kernels by name:** `createSession({ kernelName: 'python3' })` starts any installed Jupyter kernel; the supervisor finds and reads its `kernel.json`. Elara is optional: the supervisor starts without it.
 - **Themisto finds R, Python and Stata itself.** A client in any language can leave out `rHome` and the like, or ask what is installed: `GET /runtimes/r`, or `themisto --find r`. `listRInstallations()`, `findRuntime()` and the others now ask Themisto, so its program has to be there.
-- **The supervisor does what the library did**, so a client in any language has it: the queue with timeouts and interrupts, history, variables, tables, Stata's data and `session.r`'s calls. It also starts Shiny apps, installs packages, and answers completion and help while R is busy. See the [protocol](docs/protocol.md) and [writing a wrapper](docs/guides/writing-a-wrapper.md). In JavaScript, every function is called as before. What differs:
+- **The supervisor does what the library did**, so a client in any language has it: the queue with timeouts and interrupts, history, variables, tables, Stata's data and `session.r`'s calls. It also starts Shiny apps, installs packages, and answers completion and help while R is busy. See the [protocol](https://jovian.damurka.com/reference/themisto-and-kernels/protocol) and [writing a wrapper](https://jovian.damurka.com/guides/other-languages/wrapper). In JavaScript, every function is called as before. What differs:
   - An install waits for every session of the supervisor that uses the packages, also one that another process started, not only for the manager's own.
   - R and pip run with the environment variables the supervisor was started with, not the ones `process.env` has at the time of the install.
   - `ensurePythonEnvironment()` and `ensurePythonPackages()` by themselves now need Themisto's executable.
@@ -25,12 +25,12 @@ Nothing yet.
   - `stopAll()` asks the supervisor to shut down, and kills it only if that takes more than 5 seconds.
   - A persistent supervisor left running by an older version is replaced once it has no sessions; until then, what only a newer one can do fails and says so.
 - A Python installation in a folder itself named `python` (`/opt/python`) is recognised when it is `$PYTHONHOME` or chosen.
-- **Themisto can be a server** ([guide](docs/guides/server.md)), when asked to: everything on one port, for browsers (`--allow-origin`), people (a login page, with a password or the token) and other machines (behind an HTTPS proxy). The default is as locked down as before.
+- **Themisto can be a server** ([guide](https://jovian.damurka.com/guides/servers-and-hosting/server)), when asked to: everything on one port, for browsers (`--allow-origin`), people (a login page, with a password or the token) and other machines (behind an HTTPS proxy). The default is as locked down as before.
 - **The Jupyter Server API** (`--jupyter`): kernels, sessions, files, for clients of a Jupyter Server.
-- **A notebook page** (`--notebook`, [guide](docs/guides/notebook.md)), opens, edits, runs and saves notebooks in a browser, with completion, help and input. It has menus, a list of all commands, an outline, the variables and their tables, undo for changes to the cells, find and replace, folding, export as a script or a web page, printing, and a view for phones; it saves by itself. Its start page shows what is running, and uploads, renames, copies, downloads, deletes and edits files. It is in the platform packages, and works on a Jupyter Server too.
+- **A notebook page** (`--notebook`, [guide](https://jovian.damurka.com/get-started/notebook)), opens, edits, runs and saves notebooks in a browser, with completion, help and input. It has menus, a list of all commands, an outline, the variables and their tables, undo for changes to the cells, find and replace, folding, export as a script or a web page, printing, and a view for phones; it saves by itself. Its start page shows what is running, and uploads, renames, copies, downloads, deletes and edits files. It is in the platform packages, and works on a Jupyter Server too.
 - `last_modified` in the Jupyter Server API is the same every time it is asked for, for a file that nobody writes. It could differ by a microsecond, and clients then took the file for changed by someone else.
-- **Hosting Shiny apps** (`--apps`, [guide](docs/guides/hosting.md)). Themisto serves a folder of apps to visitors, with its login or without. It starts an app at the first visit, adds R processes for a busy one if allowed, and stops it when nobody is left. One that ends under its visitors is started again.
-- **Code over plain HTTP, and background jobs:** `POST /sessions/:id/execute` answers with all that came of it, or line by line; `POST /sessions/:id/jobs`, `session.submit()` in JavaScript, runs it with nobody waiting ([Protocol](docs/protocol.md#post-sessionsidexecute-and-jobs)).
+- **Hosting Shiny apps** (`--apps`, [guide](https://jovian.damurka.com/guides/servers-and-hosting/hosting)). Themisto serves a folder of apps to visitors, with its login or without. It starts an app at the first visit, adds R processes for a busy one if allowed, and stops it when nobody is left. One that ends under its visitors is started again.
+- **Code over plain HTTP, and background jobs:** `POST /sessions/:id/execute` answers with all that came of it, or line by line; `POST /sessions/:id/jobs`, `session.submit()` in JavaScript, runs it with nobody waiting ([Protocol](https://jovian.damurka.com/reference/themisto-and-kernels/protocol#post-sessionsidexecute-and-jobs)).
 - **Limits** on a session's memory and on how long an execution may run, and on the sessions of a user (`limits`, `--max-memory-mb`, `--max-running-seconds`, `--max-sessions`). None by default.
 - **Kernels kept warm** (`warmKernels`, `--warm-kernels`): a session like an earlier one is there at once, its first cell included. Off by default.
 - **History on disk** (`history`, `--history-dir`), for sessions that are gone: `manager.savedHistories()`. Off by default.
@@ -52,7 +52,7 @@ Nothing yet.
   - On Linux and macOS, a kernel is no longer in Themisto's process group or at its terminal. `kill 0` in a cell ended the server, and `getpass.getpass()` stopped it.
 - A Python error is told from your own code on; it used to begin with two lines from inside the kernel (`__carpo_run`).
 - Python's `getpass.getpass()` asks the client, as `input()` does, with `password: true`.
-- **In containers**, Themisto started by its name alone finds its kernels, needs no `--init`, and is not the one Linux ends when memory runs out ([guide](docs/guides/server.md#in-a-container)).
+- **In containers**, Themisto started by its name alone finds its kernels, needs no `--init`, and is not the one Linux ends when memory runs out ([guide](https://jovian.damurka.com/guides/servers-and-hosting/server#in-a-container)).
 - `GET /api` of the Jupyter Server API needs no token, as Jupyter's own does not: for health checks.
 - A kernel that ends while it starts is reported with what it said. A file that can't be written is answered with 403 or 507 and the reason, not always 500.
 - What `GET /history/:id` reads from disk has all of a cell as soon as the cell is reported as over.
@@ -89,7 +89,7 @@ Nothing yet.
 - **Installs can't be cut off or doubled.** The packages session stays for as long as an install lasts. The library's lock is taken over only when its holder is gone. A session being started counts as using its library. Helper R processes are stopped before packages are replaced.
 - **A kernel that ended is known as ended:** `isStopped` is true, `execute()` rejects at once, and installs no longer wait for it.
 - `loadedRPackages()` answers at once and never interrupts a running cell.
-- The playground has a Packages tab; a guide for running the kernels from JupyterLab, `jupyter console` and `jupyter_client` (`docs/guides/jupyter.md`).
+- The playground has a Packages tab; a guide for running the kernels from JupyterLab, `jupyter console` and `jupyter_client` ([Jovian and Jupyter](https://jovian.damurka.com/guides/servers-and-hosting/jupyter)).
 - CI is not repeated on the merge into `main`.
 
 ## 0.2.9 (4 October 2026)

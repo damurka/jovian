@@ -59,7 +59,7 @@ node scripts/release-smoke.mjs --dir dist/release/tarballs --python
 
 | Package | Has |
 |---|---|
-| `@damurka/jovian` | The library and the docs. This is what people install |
+| `@damurka/jovian` | The library. This is what people install |
 | `@damurka/jovian-win32-x64` | The programs, the DLLs they need, and the [notebook page](guides/notebook.md) |
 | `@damurka/jovian-linux-x64`, `-linux-arm64`, `-darwin-x64`, `-darwin-arm64` | The programs, and the notebook page |
 

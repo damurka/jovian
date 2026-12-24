@@ -1,7 +1,8 @@
-// The documentation site, https://damurka.github.io/jovian/: `npm run build:site`, to dist/site.
+// The documentation site, https://jovian.damurka.com/: `npm run build:site`, to dist/site.
 //
-// The pages are the repository's own (docs/, README.md and others), placed by nav.mjs, and a reference made from
+// The pages are the repository's own (pages/, CONTRIBUTING.md and others), placed by nav.mjs, and a reference made from
 // lib/ (exports.mjs). Docly renders them, and this writes each to a file. A link that leads nowhere fails the build.
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, posix } from 'node:path';
@@ -11,8 +12,8 @@ import { PAGES, TABS } from './nav.mjs';
 
 const ROOT = join(import.meta.dirname, '..');
 const OUT = join(ROOT, 'dist', 'site');
-const ORIGIN = 'https://damurka.github.io';
-const BASE = '/jovian';
+const ORIGIN = 'https://jovian.damurka.com';
+const BASE = '';
 const REPOSITORY = 'https://github.com/damurka/jovian';
 
 const problems = [];
@@ -24,14 +25,14 @@ const read = (file) => text(file)
 
 // ---- The pages ----
 
-const pages = PAGES.map(([route, file, about, label, sections]) => ({ route, file, about, label, sections, source: sections ? sectionsOf(file, sections) : read(file) }));
+const pages = PAGES.map(([route, file, about, label]) => ({ route, file, about, label, source: read(file) }));
 pages.splice(pages.findIndex(({ route }) => route.startsWith('reference/themisto')), 0,
     // (their links are from the root)
     ...exportPages(ROOT).map(({ slug, title, names, source }) => ({ route: `reference/every-export/${slug}`, file: 'lib.md', about: names, label: title, source })));
 pages.push({ route: 'changelog', file: 'CHANGELOG.md', source: read('CHANGELOG.md') });
 
-for (const name of readdirSync(join(ROOT, 'docs'), { recursive: true })) {
-    const file = posix.join('docs', name.replaceAll('\\', '/'));
+for (const name of readdirSync(join(ROOT, 'site', 'pages'), { recursive: true })) {
+    const file = posix.join('site/pages', name.replaceAll('\\', '/'));
     if (file.endsWith('.md') && !pages.some((page) => page.file === file)) problems.push(`${file} is not in site/nav.mjs`);
 }
 const nameOf = ({ label, source }) => (label ?? /^# (.*)$/m.exec(source)[1]).replaceAll('`', '');
@@ -46,18 +47,6 @@ for (const [tab, [title, text]] of Object.entries(TABS)) {
         return `${name}<div class="cards">\n${list.map((page) => `<a href="${BASE}/${page.route}"><b>${escaped(nameOf(page))}</b> ${escaped(page.about)}</a>`).join('\n')}\n</div>`;
     });
     pages.splice(pages.indexOf(own[0]), 0, { route: tab, file: `${tab}.md`, source: `# ${title}\n\n${text}\n\n${cards.join('\n\n')}\n` });
-}
-
-function sectionsOf(file, names) {
-    const whole = read(file);
-    const sections = names.map((name) => {
-        const from = whole.indexOf(`\n## ${name}\n`);
-        if (from < 0) throw new Error(`${file} has no section "${name}"`);
-        const to = whole.indexOf('\n## ', from + 4);
-        return whole.slice(from + 1, to < 0 ? undefined : to);
-    });
-    // The first gives the page its title
-    return sections.join('\n').replace(/^#/, '');
 }
 
 // ---- Links: between files, as they work on GitHub too. To a page of the site, or else to the file on GitHub ----
@@ -78,7 +67,7 @@ function linked({ file, source }) {
             pictures.add(to);
             return `${BASE}/images/${posix.basename(to)}`;
         }
-        const page = pages.find((one) => one.file === to && (!one.sections || (anchor && headings(one.source).includes(anchor))));
+        const page = pages.find((one) => one.file === to);
         if (page) {
             // (a page's title is no place in it)
             const place = anchor && anchor !== headings(page.source)[0] ? `#${anchor}` : '';
@@ -203,6 +192,19 @@ for (const [route, body] of html) {
         if (!url.pathname.startsWith(BASE) || !(places.has(to) || existsSync(join(OUT, to)))) problems.push(`/${route}: ${address} leads nowhere`);
         else if (place && places.has(to) && !places.get(to).has(place)) problems.push(`/${route}: ${address}: no such place on that page`);
     }
+}
+
+// ---- And every link to the site in the rest of the repository ----
+
+const elsewhere = execFileSync('git', ['grep', '-IoE', `${ORIGIN}[-/A-Za-z0-9_.#]*`, '--', '.', ':!site'], { cwd: ROOT, encoding: 'utf8' });
+for (const line of elsewhere.trim().split('\n')) {
+    const at = line.indexOf(':');
+    const [file, address] = [line.slice(0, at), line.slice(at + 1).replace(/\.$/, '')];
+    const { pathname, hash } = new URL(address);
+    const to = pathname.slice(1);
+    links++;
+    if (!places.has(to)) problems.push(`${file}: ${address} leads nowhere`);
+    else if (hash && !places.get(to).has(hash.slice(1))) problems.push(`${file}: ${address}: no such place on that page`);
 }
 
 if (problems.length) {

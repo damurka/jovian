@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting. A bug is much easier to fix when it can be reproduced, so the more of this you can fill in, the better. Please look at [Troubleshooting](https://github.com/damurka/jovian/blob/main/docs/troubleshooting.md) first: it lists the real error messages and their causes.
+        Thanks for reporting. A bug is much easier to fix when it can be reproduced, so the more of this you can fill in, the better. Please look at [Troubleshooting](https://jovian.damurka.com/get-started/troubleshooting) first: it lists the real error messages and their causes.
 
   - type: checkboxes
     id: checked
