@@ -119,18 +119,19 @@ TEST_F(CellQueueTest, FinishesOnTheReplyAndTheIdleWhicheverComesFirst)
 
 TEST_F(CellQueueTest, AKernelThatNeverSaysItIsIdleIsWaitedForUntilItIsQuiet)
 {
-    start(100, { 200ms, 5s });
+    // (far apart: a busy machine can take 100 ms longer than asked over a sleep)
+    start(100, { 1s, 5s });
     add("a");
     const auto begin = std::chrono::steady_clock::now();
     reply("a");
     for (int i = 0; i < 4; ++i)
     {
-        std::this_thread::sleep_for(100ms);
+        std::this_thread::sleep_for(300ms);
         queue->see(message("stream", "a", { { "text", "x" } }));
     }
     EXPECT_EQ(count(told), 0u);
     ASSERT_TRUE(untilTold(1));
-    EXPECT_GE(std::chrono::steady_clock::now() - begin, 580ms);
+    EXPECT_GE(std::chrono::steady_clock::now() - begin, 2100ms);
 }
 
 TEST_F(CellQueueTest, AFailureSaysWhatTheErrorSaid)
