@@ -16,6 +16,7 @@
 #include "adrastea/kernel_configuration.hpp"
 #include "adrastea/message.hpp"
 #include "adrastea/middleware.hpp"
+#include "adrastea/system.hpp"
 
 #include "adrastea/transport/common/authentication.hpp"
 #include "adrastea/transport/server/handshaking.hpp"
@@ -86,6 +87,7 @@ namespace
 
 int main(int argc, char* argv[])
 {
+    adrastea::endWithSupervisor();
     CliOptions opts = toCliOptions(parseArgs(argc, argv));
     const bool standaloneJupyterMode = !opts.connectionFile.empty();
 

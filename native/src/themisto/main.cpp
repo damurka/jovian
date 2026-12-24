@@ -88,7 +88,7 @@ namespace
     void checkNames(int argc, char* argv[])
     {
         static const std::set<std::string> known = {
-            "allow-origin", "apps", "base-url", "find", "hash-password", "history-days", "history-dir", "home", "host", "idle-shutdown-minutes",
+            "allow-origin", "apps", "base-url", "end-with-stdin", "find", "hash-password", "history-days", "history-dir", "home", "host", "idle-shutdown-minutes",
             "insecure-http", "install", "jupyter", "jupyterhub", "kernel-exe", "max-client-buffer-mb", "max-memory-mb", "max-running-seconds",
             "max-sessions", "min-version", "no-auth", "no-busy-helper", "notebook", "port", "python-kernel-exe", "registration-ip", "replay-buffer-mb",
             "root-dir", "stata-kernel-exe", "warm-kernels"
@@ -550,6 +550,16 @@ int run(int argc, char* argv[])
 #ifndef _WIN32
     stopOnSignals(requestShutdown);
 #endif
+    // --end-with-stdin: the program that started this one holds the other end of its standard input, and the system
+    // closes that when the program ends, however it does
+    if (args.count("end-with-stdin"))
+    {
+        std::thread([requestShutdown] {
+            while (std::cin.get() != std::char_traits<char>::eof()) {}
+            std::cerr << "[themisto] the program that started this one is gone; shutting down" << std::endl;
+            requestShutdown();
+        }).detach();
+    }
     int httpPort = 0;
     try
     {

@@ -100,7 +100,7 @@ Requires JupyterHub 3 or newer. Not supported: `internal_ssl`, and access given 
 
 ## Stopping it
 
-`POST /shutdown`, or on Linux and macOS a `SIGTERM`, `SIGINT` (Ctrl+C) or `SIGHUP` (systemd's, Docker's and JupyterHub's way), stops every session and then Themisto. If Themisto is killed outright, its kernels end with it on Windows and Linux; on macOS they are left running.
+`POST /shutdown`, or on Linux and macOS a `SIGTERM`, `SIGINT` (Ctrl+C) or `SIGHUP` (systemd's, Docker's and JupyterHub's way), stops every session and then Themisto. If Themisto is killed outright, its kernels end with it. On macOS that holds for Jovian's own kernels, and for other installed ones that know Jupyter's `JPY_PARENT_PID`, as ipykernel does; the rest are left running there. On Linux, programs that a kernel had started may be left.
 
 ## Limits
 

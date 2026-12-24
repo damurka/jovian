@@ -91,7 +91,7 @@ Messages below are quoted from the code. **First habit:** a kernel that fails to
 | `The session's kernel has ended (<reason>); restart() starts a new one` | Code was sent to a session whose kernel died (the reason is the one its `'exit'` event gave). `await session.restart()`, or create a new session. |
 | An install says `Waiting for N sessions using <package> to end before replacing it` and stays there | Those sessions have the package loaded (or are running code, which counts). End or restart them, or call with `whenInUse: 'defer'` to get a `PACKAGES_IN_USE` error naming them instead of waiting. |
 | `Cannot restart session <id>: it was already stopped` | `stop()` is final. Create a new session. |
-| Orphaned `elara`/`carpo` processes after a hard kill of Node | Kernels normally die with the supervisor (a Windows job object kills them when it exits); a supervisor that itself survived (killed test runner) keeps them. End the `themisto` process. |
+| Orphaned `elara`/`carpo` processes after a hard kill of Node | Kernels end with the supervisor, and the supervisor with the Node process that started it, killed or not. With `persistent` it stays on purpose, until it has been idle for `idleShutdownMinutes`. End the `themisto` process. |
 
 ## Interrupt does nothing
 
