@@ -8,6 +8,8 @@ flowchart LR
     jov["Your app with Jovian"] --> ip["ipykernel, IRkernel<br>and others"]
 ```
 
+This page adds the kernels to the Jupyter you have. To run Jovian **in place of** a Jupyter server, or under JupyterHub, see [As a Jupyter server](jupyter-server.md).
+
 It works the other way round too: to run a kernel installed for Jupyter **in Jovian**, see [Kernels](../kernels.md#any-installed-jupyter-kernel-kerneltype-jupyter).
 
 ## Add the R kernel to Jupyter

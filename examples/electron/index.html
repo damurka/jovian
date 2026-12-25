@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:">
+<title>R</title>
+<style>
+    body { margin: 0; height: 100vh; display: grid; grid-template-rows: auto auto 1fr; font: 15px/1.5 system-ui; }
+    textarea { margin: 1rem 1rem .5rem; height: 9rem; font: 14px/1.5 Consolas, monospace; }
+    div { padding: 0 1rem; }
+    #output { overflow: auto; }
+    pre { margin: .25rem 0; white-space: pre-wrap; }
+    .error, .stderr { color: #b02a5b; }
+</style>
+<textarea id="code" spellcheck="false">x <- rnorm(1000)
+print(summary(x))
+hist(x, col = "#b5552f")</textarea>
+<div><button id="run">Run</button> <button id="stop" disabled>Stop</button></div>
+<div id="output"></div>
+<script src="window.js" type="module"></script>
+</html>

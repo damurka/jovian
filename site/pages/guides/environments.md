@@ -24,7 +24,7 @@ Every option may be left out:
 | `pandocPath` | The folder of pandoc, for R Markdown. |
 | `rPath` | Windows: the folder of `R.dll`, if it isn't `<rHome>/bin/x64`. |
 
-Jovian installs nothing into your R, and a new session has only R's base packages loaded. With `IRdisplay` installed, data frames and HTML widgets show as HTML; without it, as text.
+Jovian installs nothing into your R, and a new session has only R's base packages loaded. [Working with R](with-r.md) says what shows, and how.
 
 ## Python
 
@@ -119,4 +119,4 @@ themisto --find python --min-version=3.10
 
 ## Next
 
-[Installing packages](packages.md) makes sure the R and Python packages your application needs are there.
+[Working with R](with-r.md), [Python](with-python.md) or [Stata](with-stata.md) goes on from here. [Installing packages](packages.md) makes sure the R and Python packages your application needs are there.

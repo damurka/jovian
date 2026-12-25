@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Cars</title>
+<style>
+    body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; font: 16px/1.5 system-ui; }
+    form { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; }
+    label { display: grid; gap: .25rem; }
+    input, select, button { font: inherit; padding: .4rem .6rem; }
+    #bars { width: 5rem; }
+    pre { white-space: pre-wrap; }
+    .error, .stderr { color: #b02a5b; }
+</style>
+<h1>Cars</h1>
+<form id="form">
+    <label>Column <select id="column"><option value="speed">Speed</option><option value="dist">Distance</option></select></label>
+    <label>Bars <input id="bars" type="number" min="1" max="50" value="10"></label>
+    <label>Title <input id="title" value="50 cars"></label>
+    <button id="run">Run</button>
+    <button id="stop" type="button" disabled>Stop</button>
+</form>
+<div id="output" aria-live="polite"></div>
+<script type="module">
+    const $ = (id) => document.getElementById(id);
+
+    // As text, never as HTML: what the visitor typed can be in it
+    function addText(text, name = '') {
+        const last = $('output').lastElementChild;
+        if (last?.localName === 'pre' && last.className === name) return last.append(text);
+        const element = document.createElement('pre');
+        element.className = name;
+        element.append(text);
+        $('output').append(element);
+    }
+
+    function show(message) {
+        if (message.type === 'stream') return addText(message.text, message.name);
+        if (message.type === 'error') return addText(message.evalue, 'error');
+        if (message.type === 'failed') return addText(message.message, 'error');
+        const png = message.data['image/png'];
+        if (!png) return addText(message.data['text/plain']);
+        const image = new Image(message.metadata['image/png'].width);
+        image.src = `data:image/png;base64,${png}`;
+        image.alt = 'Histogram';
+        $('output').append(image);
+    }
+
+    $('form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        $('output').replaceChildren();
+        $('run').disabled = true;
+        $('stop').disabled = false;
+        try {
+            const choice = { column: $('column').value, bars: $('bars').value, title: $('title').value };
+            const response = await fetch('/run', { method: 'POST', body: JSON.stringify(choice) });
+            if (!response.ok) return addText(await response.text(), 'error');
+            const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+            let rest = '';
+            for (let piece = await reader.read(); !piece.done; piece = await reader.read()) {
+                const lines = (rest + piece.value).split('\n');
+                rest = lines.pop();                            // the start of a line that is still to come
+                for (const line of lines) show(JSON.parse(line));
+            }
+        } finally {
+            $('run').disabled = false;
+            $('stop').disabled = true;
+        }
+    });
+    $('stop').addEventListener('click', () => fetch('/stop', { method: 'POST' }));
+</script>
+</html>

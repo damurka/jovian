@@ -91,7 +91,7 @@ This is also the way on a system without a package, where the library says `jovi
 
 ## Environment variables
 
-These matter when you build and test. The ones for using Jovian are in the [README](install.md#environment-variables).
+These matter when you build and test. The ones for using Jovian are in [Settings](api/settings.md#environment-variables).
 
 | Variable | |
 |---|---|

@@ -4,7 +4,9 @@
 
 **[Documentation](https://jovian.damurka.com/)** · [Get started](https://jovian.damurka.com/get-started/first-session) · [Guides](https://jovian.damurka.com/guides) · [Reference](https://jovian.damurka.com/reference) · [Changelog](CHANGELOG.md)
 
-Run **R**, **Python** and **Stata** from Node.js and Electron. You send code, and get back text, results, plots and errors as they come.
+Jovian is a library that lets your app run **R**, **Python** and **Stata** code, from Node.js or Electron. You send code, and get back text, results, plots and errors as they come.
+
+It is for developers of desktop apps, web apps and tools for statistics, data and teaching. The goal: these languages as easy to use in an app as any other library. [What is Jovian?](https://jovian.damurka.com/get-started/what-is-jovian) says more, and when something else fits better.
 
 Every session is a process of its own. A slow one holds up no other, and one that crashes takes nothing else down.
 
@@ -42,7 +44,8 @@ await manager.stopAll();
 
 - [Notebooks](https://jovian.damurka.com/get-started/notebook) in your browser, with nothing to build.
 - [Sessions](https://jovian.damurka.com/guides/sessions/lifecycle) you can interrupt, restart, share and find again.
-- [A server](https://jovian.damurka.com/guides/servers-and-hosting/server) for browsers, other computers and JupyterHub, and [hosting for Shiny apps](https://jovian.damurka.com/guides/servers-and-hosting/hosting).
+- [In place of a Jupyter server, or under JupyterHub](https://jovian.damurka.com/guides/servers-and-hosting/jupyter-server), with R, Python and Stata.
+- [A server](https://jovian.damurka.com/guides/servers-and-hosting/server) for browsers and other computers, and [hosting for Shiny apps](https://jovian.damurka.com/guides/servers-and-hosting/hosting).
 - [Jupyter](https://jovian.damurka.com/guides/servers-and-hosting/jupyter): Jovian's kernels run there, and Jupyter's kernels run here.
 - [Other languages](https://jovian.damurka.com/guides/other-languages/wrapper): use it from Python, C#, Go or anything with HTTP.
 

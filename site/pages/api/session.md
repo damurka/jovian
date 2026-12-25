@@ -43,7 +43,7 @@ if (!result.success) console.log(result.error.message);
 | `silent` | `false` | No count and no history |
 | `storeHistory` | `true` | Keep it in the kernel's history |
 
-`result.output` has all messages of the code in order: text, results, plots, errors. The [types](types.md#executionresult) list every field.
+`result.output` has all messages of the code in order: text, results, plots, errors. [Run code and show its results](../guides/running-code.md) shows how to display each. The [types](types.md#executionresult) list every field.
 
 **To get a value back**, ask for it by name:
 
@@ -70,7 +70,7 @@ const { status, output, error } = await session.job('fit').wait();
 | `job.cancel()` | Interrupts it, or takes it out of the queue |
 | `session.jobs()` | All of them, with the 200 newest that have ended |
 
-`output` is as in a notebook file. See [`JobResult`](types.md#jobresult).
+`output` is as in a notebook file. See [`JobResult`](types.md#jobresult), and the guide [Long jobs](../guides/jobs.md).
 
 ### `interrupt(options?): Promise<boolean>`
 
@@ -85,8 +85,13 @@ Answers an `'input_request'`. See [Interactive input](../guides/interactive-inpu
 ## Protocol requests
 
 ```js
-const { matches } = await session.complete('mea');     // [ 'mean', … ]
+const { matches } = await session.complete('mea');       // [ 'mean', 'mean.Date', … ]
+const { status } = await session.isComplete('mean(c(1,'); // 'incomplete'
+const { found, data } = await session.inspect('mean');
+console.log(data['text/plain']);                          // the help page
 ```
+
+[A console or editor](../guides/console.md) uses them all.
 
 | Method | Resolves with |
 |---|---|
@@ -118,7 +123,17 @@ What a variables pane and a data viewer need:
 
 ```js
 const variables = await session.listVariables();
-const page = await session.readTable('cars', { start: 1, count: 50 });
+const page = await session.readTable('mycars', { start: 1, count: 2 });
+```
+
+```js
+// variables
+[{ name: 'mycars', type: 'data.frame', size: '50 × 2', summary: '50 obs. of 2 variables', table: true }]
+
+// page
+{ name: 'mycars', rowCount: 50, start: 1, count: 2, rowLabels: null,
+  columns: [{ name: 'speed', type: 'numeric' }, { name: 'dist', type: 'numeric' }],
+  rows: [['4', '2'], ['4', '10']] }
 ```
 
 | Method | Gives |
@@ -126,14 +141,22 @@ const page = await session.readTable('cars', { start: 1, count: 50 });
 | `listVariables()` | `{ name, type, size, summary, table }` for each, at most 5000. `table`: whether `readTable()` can read it |
 | `readTable(name, options?)` | `{ rowCount, columns, rowLabels, rows, … }`: `count` rows (100, at most 100 000) from row `start` (1). Values are text |
 
-Both wait for running code. Python leaves out modules, and names that start with `_`.
+`readTable()` takes the name of a variable, not code. Both wait for running code. Names that start with a dot (R) or `_` (Python) are left out, and so are Python's modules.
+
+The guide: [Variables and tables](../guides/data.md).
 
 ## R packages (`session.r`)
 
 R sessions have `session.r`. For other kernels it is `undefined`.
 
 ```js
-await session.r.installPackages(['jsonlite']);
+const [jsonlite] = await session.r.packagesInstalled(['jsonlite'], { jsonlite: '2.0' });
+// { name: 'jsonlite', version: '2.0.0', installed: true }
+
+if (!jsonlite.installed) {
+    const { failed } = await session.r.installPackages(['jsonlite']);
+    if (failed.length > 0) console.log('Not installed:', failed);
+}
 ```
 
 | Method | Does |
@@ -210,6 +233,11 @@ How the session's process is, right now:
 const { status, pid, memoryBytes, heartbeat } = await session.status();
 ```
 
+```js
+{ status: 'ready', kernelType: 'r', executionState: 'idle', pid: 26232, memoryBytes: 92504960, connections: 1,
+  heartbeat: { misses: 0, rttMs: 0.279, sinceLastPongMs: 31, hasPong: true }, … }
+```
+
 `status` is `'starting'`, `'ready'`, `'stopped'` or `'crashed'`. `heartbeat` says whether the kernel is **alive**:
 
 | Field | |
@@ -233,6 +261,16 @@ It stays healthy while code runs. Whether the kernel is **free** is in `session.
 | `info` | `{ sessionId, httpBase, wsBase }` |
 
 ## Lifecycle
+
+```js
+session.on('exit', async ({ reason }) => {
+    console.log('It ended:', reason);
+    await session.restart();                       // the same session, without its variables
+});
+
+await session.restart({ workingDirectory: '/projects/b' });
+await session.stop();
+```
 
 | Method | |
 |---|---|
@@ -290,7 +328,7 @@ session.on('result', (text) => console.log(text));
 
 | Event | You get | When |
 |---|---|---|
-| `'message'` | [`JupyterMessage`](types.md#messages) | Any message from the kernel |
+| `'message'` | [`JupyterMessage`](types.md#messages) | Any message from the kernel: [what comes back](../guides/running-code.md#what-comes-back) |
 | `'*'` | `msgType, content` | The same |
 | `'display_data'`, `'status'`, … | `content` | A message of that type |
 
@@ -304,6 +342,8 @@ session.on('ui', ({ method, params, reply }) => {
     else reply?.(null);
 });
 ```
+
+The guide: [R code that uses your app's windows](../guides/dialogs.md).
 
 **Requests with a `reply` are questions**, and R waits until you call it. So answer every one. If you don't listen to `'ui'` at all, R gets a default answer at once.
 

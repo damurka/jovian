@@ -36,7 +36,7 @@ Another language? [Any kernel installed for Jupyter](#any-installed-jupyter-kern
 
 Code runs in the global environment. `options(warn)`, `options(error)`, `warnings()` and `traceback()` work as in R.
 
-With the R packages `repr` and `IRdisplay` installed, data frames and widgets show as HTML.
+A data frame is text, as in R's console. **To show it as HTML**, use `.elara.display(x)`, with the R package `IRdisplay`. Widgets, such as plotly's, come as HTML.
 
 **To change the kind of plot:**
 

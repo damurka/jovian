@@ -16,6 +16,38 @@ node examples/basic/simple-execute.js
 
 There is one [in TypeScript](basic/simple-execute.ts) too.
 
+## Show results in a page
+
+Text, a plot and an error from R, written to a web page: [`results-to-html.js`](basic/results-to-html.js). The guide, with the whole program, is [Run code and show its results](https://jovian.damurka.com/guides/build-an-app/running-code).
+
+```sh
+node examples/basic/results-to-html.js
+```
+
+## A web app
+
+A server and a page. Every visitor has an R of their own: [`web-app`](web-app/server.js). The guide is [Build a web app](https://jovian.damurka.com/guides/build-an-app/web-app).
+
+```sh
+node examples/web-app/server.js
+```
+
+## A desktop app
+
+A window with a box for R code, made with Electron: [`electron`](electron/main.js). The guide is [Build a desktop app](https://jovian.damurka.com/guides/build-an-app/electron).
+
+```sh
+npx electron examples/electron
+```
+
+## A console
+
+Completion, help, code of several lines and Ctrl+C, in your terminal: [`console.js`](interactive/console.js). The guide is [Build a console or an editor](https://jovian.damurka.com/guides/build-an-app/console).
+
+```sh
+node examples/interactive/console.js r
+```
+
 ## Two sessions at once
 
 One session sleeps for five seconds. The other answers meanwhile: [`two-sessions.js`](advanced/two-sessions.js). It also shows how to end well on Ctrl+C.

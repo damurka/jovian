@@ -65,7 +65,7 @@ writeFileSync('cars.png', plot.content.data['image/png'], 'base64');
 await manager.stopAll();
 ```
 
-Open `cars.png`: there is your plot.
+Open `cars.png`: there is your plot. (Python's plots don't come this way yet: see [Working with Python](guides/with-python.md#show-a-figure).)
 
 ## 4. Now Python
 
@@ -88,25 +88,53 @@ await manager.stopAll();
 55
 ```
 
+Only the last value of the code comes back like this. For more, use `print()`.
+
 You can have R and Python sessions side by side in one program. Each is a process of its own.
 
 ## 5. When the code is wrong
 
-An error in the code doesn't throw. Look at `success`:
+An error in the code doesn't throw. Look at `success`. Save this as `wrong.mjs`:
 
 ```js
+import { SessionManager } from '@damurka/jovian';
+
+const manager = new SessionManager();
+const session = await manager.createSession({ kernelType: 'r' });
+session.on('error', () => {});
+
 const result = await session.execute('log("a")');
 if (!result.success) console.log(result.error.message);
+
+const next = await session.execute('1 + 1');            // the session goes on
+console.log(next.output[0].content.data['text/plain']);
+
+await manager.stopAll();
 ```
 
 ```text
 non-numeric argument to mathematical function
+[1] 2
 ```
+
+## What you have now
+
+| | |
+|---|---|
+| `SessionManager` | One in your program. It starts sessions, and ends them all |
+| `Session` | One running R or Python, with its variables |
+| `execute()` | Runs code. Its result has everything that came of it |
+| Events, such as `'stdout'` | The same, while the code still runs |
+
+Code may take 30 seconds. For more, pass a time in milliseconds, or `0` for no limit: `session.execute(code, { timeout: 0 })`.
 
 ## What next?
 
 | You want to | Read |
 |---|---|
+| Show text, plots, tables and errors on the screen | [Run code and show its results](guides/running-code.md) |
+| Build a whole app | [A desktop app](guides/electron.md), [a web app](guides/web-app.md), [a console](guides/console.md) |
+| Know what is special about your language | [R](guides/with-r.md), [Python](guides/with-python.md), [Stata](guides/with-stata.md) |
 | Use a certain R or Python, or a virtual environment | [R, Python and Stata environments](guides/environments.md) |
 | Restart a session, or survive a crash | [Session lifecycle](guides/sessions-lifecycle.md) |
 | Add a Stop button | [Interrupting](guides/interrupting.md) |

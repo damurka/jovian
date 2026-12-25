@@ -30,7 +30,7 @@ What gets installed depends on two settings:
 | `update` | Also the newest version of the package and its dependencies in `repos` |
 | `optional` (on by default) | Also what the packages from `repos` suggest, except those named in `onDemandField` |
 
-If it fails, it rejects with R's own explanation. When the repositories can't be reached and what is installed won't do, the error is named `R_PACKAGES_OFFLINE`.
+If it fails, it rejects with R's own explanation. When the repositories can't be reached and what is installed won't do, `error.name` is [`R_PACKAGES_OFFLINE`](../api/settings.md#error-names).
 
 Some things are taken care of for you:
 
@@ -59,7 +59,7 @@ const result = await manager.ensurePythonPackages(venvDir, {
 const session = await manager.createSession({ kernelType: 'python', pythonHome: python.home, venvPath: venvDir });
 ```
 
-It works offline once everything is there. If it fails, it rejects with pip's explanation; when the index can't be reached and what is installed won't do, the error is named `PYTHON_PACKAGES_OFFLINE`.
+It works offline once everything is there. If it fails, it rejects with pip's explanation; when the index can't be reached and what is installed won't do, `error.name` is [`PYTHON_PACKAGES_OFFLINE`](../api/settings.md#error-names).
 
 `ensurePythonEnvironment()` empties an environment that was made from another Python.
 
@@ -70,7 +70,7 @@ A package that is loaded can't always be replaced, on Windows least of all. So b
 | `whenInUse` | |
 |---|---|
 | `'wait'` (default) | Wait until those sessions end. The progress says `waiting`. |
-| `'defer'` | Install nothing, and reject with an error named `PACKAGES_IN_USE`. Its `sessions` are their ids, so you can try again later. |
+| `'defer'` | Install nothing, and reject. `error.name` is [`PACKAGES_IN_USE`](../api/settings.md#error-names). Its `sessions` are their ids, so you can try again later. |
 | `'proceed'` | Install anyway. |
 
 - Installing packages that are only **missing** never waits.

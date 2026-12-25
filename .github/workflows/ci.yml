@@ -37,6 +37,34 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Whether a pull request changes more than the documentation. If not, the library job is enough: it builds the site
+  # and checks its links. Anything else (a release, a run by hand) tests everything. "CI result" needs this job to
+  # pass, as a skipped job counts as passed there.
+  changes:
+    name: what changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.code.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+
+      - id: code
+        env:
+          PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
+        run: |
+          code=true
+          if [ "$PULL_REQUEST" = true ]; then
+            # what is checked out is the pull request merged into main: its first parent is main
+            files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+            echo "$files"
+            grep -qvE '^(site/|examples/|[^/]+\.md$)' <<< "$files" || code=false
+          fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
   # ---- Build -------------------------------------------------------------------
 
   # The TypeScript library and its unit tests: the same on every platform, so once.
@@ -112,6 +140,8 @@ jobs:
   # The kernels, one build per platform, and their native tests.
   native:
     name: native ${{ matrix.target }}
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
@@ -424,7 +454,7 @@ jobs:
   ci-result:
     name: CI result
     if: always()
-    needs: [library, native, integration, smoke]
+    needs: [changes, library, native, integration, smoke]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -433,4 +463,4 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$RESULTS" | jq -e 'all(.[]; .result == "success" or .result == "skipped")' > /dev/null
+          echo "$RESULTS" | jq -e '.changes.result == "success" and .library.result == "success" and all(.[]; .result == "success" or .result == "skipped")' > /dev/null
