@@ -144,6 +144,8 @@ On Windows, `elara` gets a stack of 128 MiB: deep R code overflowed the usual on
 
 GitHub builds and tests it on Windows x64, Linux x64 and arm64, and macOS x64 and arm64, with `.github/workflows/ci.yml`. It can be merged when that is green and it is up to date with `main`, so nothing is tested again on `main`. Stata's tests can't run there: run them yourself if you change Callisto.
 
+**Only the documentation?** A pull request that changes nothing but `site/`, `examples/` and the Markdown files at the top of the repository skips the kernels and their tests. The site is built and its links are checked, and that takes a few minutes.
+
 [Releasing](releasing.md) is separate.
 
 ## Adding a kernel
