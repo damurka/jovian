@@ -74,6 +74,8 @@ The code gets an error instead of waiting forever:
 
 The message starts with `This execution didn't allow interactive input`.
 
+R code can also ask through [a window of your app](dialogs.md).
+
 ## Good to know
 
 - On Windows, `readline()` needs R 4.2 or newer.

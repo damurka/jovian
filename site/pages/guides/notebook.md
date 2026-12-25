@@ -5,7 +5,7 @@ Write and run notebooks in your browser, with R, Python or Stata. There is nothi
 ![A notebook in the browser: menus and tools at the top, the outline at the left, R cells with a table and a plot, and the variables at the right](images/notebook.png)
 
 > [!NOTE]
-> The page needs a Jovian newer than 0.2.11.
+> The page needs Jovian 0.3.0 or newer.
 
 ## Start it
 
@@ -148,6 +148,10 @@ The first time it saves, the page keeps the file as it was before. To return to 
 ## Is it safe to open someone's notebook?
 
 Opening one is: its HTML and scripts run in a frame that can reach neither the page nor the server. Running its code is another matter, because code can do what you can do. Run it only if you trust it.
+
+## For a class or a team
+
+JupyterHub can give everyone this page, with a login and a server of their own: see [Under JupyterHub](jupyter-server.md#under-jupyterhub).
 
 ## On a Jupyter Server
 

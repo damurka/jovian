@@ -26,24 +26,53 @@ Jovian finds them by itself. To use a certain one, see [R, Python and Stata envi
 
 On anything else, such as Windows on ARM, [build it from source](building.md#using-your-own-build).
 
+## Check that it works
+
+Save this as `check.mjs`, in a folder where you installed Jovian. It says which languages it finds, and tries each:
+
+```js
+import { SessionManager, findRuntime } from '@damurka/jovian';
+
+const manager = new SessionManager();
+for (const [language, code] of [['r', 'cat("works")'], ['python', 'print("works")'], ['stata', 'display "works"']]) {
+    const found = await findRuntime(language);
+    if (!found?.usable) {
+        console.log(language, '-', found?.problem ?? 'not found');
+        continue;
+    }
+    try {
+        const session = await manager.createSession({ kernelType: language });
+        session.on('error', () => {});
+        const { success } = await session.execute(code);
+        console.log(language, found.version, success ? 'works' : 'does not work');
+    } catch (error) {
+        console.log(language, found.version, '-', error.message);
+    }
+}
+await manager.stopAll();
+```
+
+```text
+r 4.6.0 works
+python 3.12.10 works
+stata 18 works
+```
+
+A language that you don't have is no problem. If one that you have doesn't work, [Troubleshooting](troubleshooting.md#starting-a-session) has the message.
+
+## Install R or Python
+
+| | R | Python |
+|---|---|---|
+| Windows, macOS | From [cran.r-project.org](https://cran.r-project.org) | From [python.org](https://www.python.org/downloads/) |
+| Ubuntu, Debian | `sudo apt install r-base` | `sudo apt install python3 libpython3-dev python3-venv` |
+
 ## Good to know
 
 - **Don't install with `--omit=optional`.** The part for your system would be left out.
 - **`import` or `require()`**, both work.
-- **R tables as HTML** need the R package `IRdisplay`. Without it, they show as text.
 - **Linux** needs `libuuid`, which nearly every system has.
+- **In Docker**, start from an image with glibc 2.39 or newer, such as Ubuntu 24.04. Alpine doesn't work.
+- **To ship an app** made with Electron, see [Package it](guides/electron.md#package-it).
 
-## Environment variables
-
-You can leave all of these alone.
-
-| Variable | Meaning |
-|---|---|
-| `R_HOME` | The R to use, when `rHome` is not passed. |
-| `PYTHONHOME` | The Python to use, when `pythonHome` is not passed. |
-| `STATA_HOME` | The Stata to use, when `stataHome` is not passed. |
-| `JOVIAN_NATIVE_DIR` | The folder with the kernels, if you [built them yourself](building.md#using-your-own-build). |
-| `JOVIAN_LOG_LEVEL` | How much Jovian prints: `trace`, `debug`, `info`, `notice` (default), `warn`, `error` or `silent`. `debug` shows what the kernels print, too. |
-| `JOVIAN_KERNEL_OUTPUT` | Set it to show only what the kernels print. |
-| `ELARA_LOG_LEVEL` | How much the R kernel logs: `debug`, `info` (default), `warning` or `error`. `ADRASTEA_LOG=1` adds every Jupyter message. |
-| `ARK_PATH` | Where Ark is, for `kernelType: 'ark'`. |
+There are [environment variables](api/settings.md#environment-variables) for special cases. You can leave them all alone.

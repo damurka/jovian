@@ -20,7 +20,7 @@ const problems = [];
 const text = (file) => readFileSync(join(ROOT, file), 'utf8').replaceAll('\r', '');
 /** A page: with the programs that it names in `<!-- code: file -->`, which GitHub has a link to, and no other comments. */
 const read = (file) => text(file)
-    .replace(/^<!-- code: (.+) -->$/gm, (_, name) => `\`\`\`${name.split('.').at(-1)}\n${text(posix.join(posix.dirname(file), name)).trim().replace('../../dist/lib/index.js', '@damurka/jovian')}\n\`\`\``)
+    .replace(/^<!-- code: (.+) -->$/gm, (_, name) => `\`\`\`${name.split('.').at(-1).replace('cjs', 'js')}\n${text(posix.join(posix.dirname(file), name)).trim().replace('../../dist/lib/index.js', '@damurka/jovian')}\n\`\`\``)
     .replace(/^<!--[\s\S]*?-->\n/gm, '');
 
 // ---- The pages ----

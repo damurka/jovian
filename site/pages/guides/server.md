@@ -16,7 +16,7 @@ flowchart LR
 All of this is off until you turn it on.
 
 > [!WARNING]
-> **Whoever gets in can run any code as you**, the user that Themisto runs as, and read and write your files. There are no lesser rights. Open it only as far as you need.
+> **Whoever gets in can run any code as you**, the user that Themisto runs as, and read and write your files. There are no lesser rights. Open it only as far as you need. [Security](security.md) has more.
 
 ## Start it yourself
 
@@ -45,8 +45,8 @@ The first answer has the `sessionId` for the second. [Writing a wrapper](writing
 | Work in notebooks in the browser | [The notebook page](notebook.md) |
 | Serve Shiny apps | [Hosting Shiny apps](hosting.md) |
 | Connect from another computer | [From other machines](#from-other-machines) |
-| Connect a Jupyter client | [The Jupyter Server API](#the-jupyter-server-api) |
-| Give everyone at a JupyterHub a Themisto | [JupyterHub](#jupyterhub) |
+| Use it as a Jupyter server, or behind JupyterLab | [As a Jupyter server](jupyter-server.md) |
+| Give everyone at a JupyterHub a Themisto | [Under JupyterHub](jupyter-server.md#under-jupyterhub) |
 | Run it in Docker or Kubernetes | [In a container](#in-a-container) |
 
 ## Who gets in
@@ -86,43 +86,9 @@ Another proxy must pass on WebSockets, `Host` and `X-Forwarded-Proto`. In nginx,
 
 **Without HTTPS**, `--host 0.0.0.0` opens Themisto to a network. Everything is then sent unencrypted, so it insists on `--insecure-http` too. Do this only where the network is private already, as in a container or a VPN. It never works with `--no-auth`, or a token shorter than 16 characters.
 
-## The Jupyter Server API
+## In place of a Jupyter Server
 
-Themisto can take the place of a Jupyter Server:
-
-```bash
-JOVIAN_SUPERVISOR_TOKEN=<your token> themisto --port 8899 --root-dir ~/work
-```
-
-Give the client `http://127.0.0.1:8899` and the token. Jovian's kernels are there as `jovian-r`, `jovian-python` and `jovian-stata`, next to the ones installed for Jupyter.
-
-| There | Not there |
-|---|---|
-| Kernels, with their WebSocket | JupyterLab's pages |
-| Sessions and kernelspecs | Terminals |
-| Files: `/api/contents`, with one checkpoint each, and `/files` | Server extensions |
-| `/api`, `/api/status`, `/api/me` | The `v1.kernel.websocket.jupyter.org` message format |
-
-- The files are those below `--root-dir`. That is no wall: a kernel can read any file that you can.
-- A Jupyter kernel id is a session id. You can use both APIs on one kernel.
-
-## JupyterHub
-
-Make Themisto the command that the hub starts for each user:
-
-```python
-c.Spawner.cmd = ['/path/to/themisto', '--jupyterhub']
-```
-
-That is all. People log in at the hub, and Themisto takes its address and secrets from it.
-
-- Logging out at the hub logs out of Themisto.
-- The hub learns every five minutes when it was last used, and can stop idle servers. Code that runs counts as use. `JUPYTERHUB_ACTIVITY_INTERVAL`, in seconds, changes how often.
-- When the hub stops it, code that still runs is ended after about three seconds.
-
-You need JupyterHub 3 or newer. `internal_ssl` and access for groups (`access:servers!group=`) are not supported.
-
-It was tested with JupyterHub 6.3 on Linux, and on Kubernetes with KubeSpawner 7.2.
+With `--jupyter`, Themisto answers as a Jupyter Server does. With `--jupyterhub`, it is the server of one user of a JupyterHub. See [Run it as a Jupyter server, or under JupyterHub](jupyter-server.md).
 
 ## In a container
 
@@ -132,17 +98,13 @@ Themisto can be a container's only command, behind a proxy that does HTTPS:
 themisto --host 0.0.0.0 --insecure-http --port 8888
 ```
 
-With KubeSpawner:
+Under JupyterHub on Kubernetes, see [its settings](jupyter-server.md#under-jupyterhub).
 
-```python
-c.KubeSpawner.cmd = ['themisto', '--jupyterhub']
-c.KubeSpawner.mem_limit = '2G'
-c.KubeSpawner.args = ['--max-memory-mb', '1500']
-```
-
-- **On Kubernetes, set `--max-memory-mb`** well below the pod's limit, as above. Otherwise one greedy cell ends the whole pod, with everyone's sessions.
+- **On Kubernetes, set `--max-memory-mb`** well below the pod's limit, such as 1500 for 2 GB. Otherwise one greedy cell ends the whole pod, with everyone's sessions.
 - **Health check:** `GET /api`, after the base URL, answers without a token. It needs `--jupyter` or `--jupyterhub`. Without them, check that the port is open.
 - It needs no `--init`, no capabilities and no certain user. The root file system may be read-only, but R needs a `/tmp`.
+
+To start it with the computer and keep it running, see [Running it for real](production.md).
 
 ## Limits
 
@@ -193,10 +155,10 @@ If Themisto is killed outright, its kernels end with it. The exception is macOS:
 | `--host <address>` | Default: `127.0.0.1`. See [From other machines](#from-other-machines) |
 | `--base-url <path>` | Put this before every path, such as `/lab/` |
 | `--allow-origin <list>` | [Web pages](#web-pages) that may connect. `*` is all of them |
-| `--jupyter` | Serve the [Jupyter Server API](#the-jupyter-server-api) |
+| `--jupyter` | Answer as a [Jupyter Server](jupyter-server.md) |
 | `--root-dir <folder>` | The files it serves. Default: the current folder. Turns on `--jupyter` |
 | `--notebook [folder]` | Serve the [notebook page](notebook.md). Turns on `--jupyter` |
-| `--jupyterhub` | Run for a [JupyterHub](#jupyterhub) user |
+| `--jupyterhub` | Run for a [JupyterHub](jupyter-server.md#under-jupyterhub) user |
 | `--apps <path>` | Serve [Shiny apps](hosting.md) |
 | `--max-memory-mb`, `--max-running-seconds`, `--max-sessions` | [Limits](#limits) |
 | `--history-dir <folder>`, `--history-days <n>` | Keep [history on disk](history.md#on-disk) |

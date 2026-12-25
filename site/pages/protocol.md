@@ -399,7 +399,7 @@ Any number can be connected to a session:
 - **While nobody is there**, up to 64 MB is kept for the next one, the oldest dropped first (`--replay-buffer-mb`).
 - **A restart or stop** by one is told to the others.
 
-A [Jupyter client](guides/server.md#the-jupyter-server-api) counts as one of them.
+A [Jupyter client](guides/jupyter-server.md) counts as one of them.
 
 ### When a connection closes
 

@@ -31,7 +31,9 @@ await session.stop();       // this session, for good
 await manager.stopAll();    // every session, before your program ends
 ```
 
-A stopped session can't be restarted. Create a new one instead.
+A stopped session can't be used or restarted. Create a new one instead.
+
+In a web app, also stop the sessions of visitors who have left. [The web app](web-app.md) shows how.
 
 ## Restarting
 
@@ -100,6 +102,8 @@ Run 3
 ```
 
 Sessions that nobody uses stop by themselves after an hour. `stopAll()` ends them now. See [the details](../api/README.md#sessions-that-outlive-your-process).
+
+For code that runs for hours, hand it over as [a job](jobs.md).
 
 ## Starting faster: kernels kept warm
 

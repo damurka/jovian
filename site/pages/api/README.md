@@ -24,6 +24,8 @@ true [1] 2
 | Starting and ending sessions, errors | This one |
 | Running code, packages, variables, events | [`Session`](session.md) |
 | Every option and result field | [Types](types.md) |
+| Environment variables, logs, error names | [Settings](settings.md) |
+| How to use all this in an app | [Run code and show its results](../guides/running-code.md) |
 
 ## `SessionManager`
 
@@ -57,6 +59,29 @@ const manager = new SessionManager({ logLevel: 'debug', warmKernels: 2 });
 | `logLevel` | `'notice'` | How much is printed: `trace`, `debug`, `info`, `notice`, `warn`, `error` or `silent` |
 | `logger` | | `(level, message, data?) => void`. Gets every message, in place of the console |
 | `kernelOutput` | `false` | Print what the kernels themselves print. On for `debug` and `trace` |
+
+**A manager for a server:**
+
+```js
+const manager = new SessionManager({
+    limits: { memoryMb: 2000, runningSeconds: 600 },
+    warmKernels: 2,
+    history: { folder: 'history', days: 30 },
+    logger: (level, message) => { if (level === 'error') console.error(message); }
+});
+```
+
+**What is running?**
+
+```js
+for (const { sessionId, kernelType, status, pid, memoryBytes } of await manager.listSessions()) {
+    console.log(sessionId, kernelType, status, pid, Math.round(memoryBytes / 1e6), 'MB');
+}
+```
+
+```text
+03a7b748-1dd7-4227-b5b8-f58a17c78ca8 r ready 26232 92 MB
+```
 
 ### Sessions that outlive your process
 

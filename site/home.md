@@ -9,6 +9,16 @@
 <img src="/jupiter.svg" width="720" height="480" alt="Jupiter with four of its moons: Elara runs R, Carpo runs Python, Callisto runs Stata, and Themisto looks after them.">
 </div>
 
+## What is Jovian?
+
+Jovian is a free, open-source library that lets your app run R, Python and Stata code. It uses the ones on the computer, with their packages, and gives you every result to show as you like. [More about it](pages/what-is-jovian.md).
+
+<div class="facts">
+<p><b>Its goal</b> To make R, Python and Stata as easy to use in an app as any other library.</p>
+<p><b>Who it is for</b> Developers of desktop apps, web apps and tools for statistics, data and teaching.</p>
+<p><b>Also without an app</b> Run it as a <a href="pages/guides/jupyter-server.md">Jupyter server or under JupyterHub</a>, or let it host Shiny apps.</p>
+</div>
+
 ## Code goes in, results come out
 
 A plot arrives as a picture, a table as a table and an error with its traceback. Both answers below came from Jovian.
@@ -46,12 +56,12 @@ await py.execute(`
 ## What will you build?
 
 <div class="cards">
-<a href="pages/guides/sessions-lifecycle.md"><b>A desktop app that runs R or Python</b> Start, restart and share sessions, and find them again after the window reloads.</a>
-<a href="pages/guides/server.md"><b>A web app with live kernels</b> Let browsers and other machines in, with a token, a password or your own login.</a>
+<a href="pages/guides/electron.md"><b>A desktop app that runs R or Python</b> A whole Electron app to start from: run, stop, plots, and what to do after a crash.</a>
+<a href="pages/guides/web-app.md"><b>A web app with live results</b> A server and a page to start from. Every visitor has an R of their own.</a>
 <a href="pages/guides/hosting.md"><b>A home for Shiny apps</b> Point Themisto at a folder. It starts, watches and stops the apps for you.</a>
-<a href="pages/guides/jupyter.md"><b>Kernels for Jupyter</b> Use Jovian's kernels in JupyterLab, or any installed Jupyter kernel from Jovian.</a>
+<a href="pages/guides/jupyter-server.md"><b>A Jupyter server, or one for each user of JupyterHub</b> One program, with R, Python and Stata, in place of a Jupyter server.</a>
 <a href="pages/guides/notebook.md"><b>Notebooks, ready to use</b> Write and run R, Python and Stata in your browser. Nothing to build.</a>
-<a href="pages/guides/interactive-input.md"><b>A console that asks questions</b> Answer <code>readline()</code> and <code>input()</code> from your own interface.</a>
+<a href="pages/guides/console.md"><b>A console or an editor</b> Names completed with Tab, help, several lines, and Ctrl+C.</a>
 </div>
 
 ## Notebooks in your browser
