@@ -79,6 +79,25 @@ test('locateNativeDirectory', async (t) => {
         assert.strictEqual(found.dir, bin);
     });
 
+    for (const [archive, unpacked] of [['app.asar', 'app.asar.unpacked'], ['node_modules.asar', 'node_modules.asar.unpacked']]) {
+        await t.test(`in a packaged Electron app: beside ${archive}, not in it`, () => {
+            const inside = join('resources', archive, 'node_modules', '@damurka', 'jovian-linux-x64');
+            const outside = join('resources', unpacked, 'node_modules', '@damurka', 'jovian-linux-x64', 'bin');
+            const installed = { '@damurka/jovian-linux-x64': join(inside, 'package.json') };
+            // (Electron shows what is unpacked inside the archive as well)
+            const found = locateNativeDirectory(lookup({ installed, present: [join(inside, 'bin', 'themisto'), join(outside, 'themisto')] }));
+            assert.deepStrictEqual(found, { dir: outside, source: 'platform package' });
+            assert.throws(() => locateNativeDirectory(lookup({ installed, present: [join(inside, 'bin', 'themisto')] })), /inside an asar archive.*asarUnpack/);
+        });
+    }
+
+    await t.test('a folder that is only named like an archive is left alone', () => {
+        const pkg = join('my.asar.d', 'node_modules', '@damurka', 'jovian-linux-x64', 'package.json');
+        const dir = join(dirname(pkg), 'bin');
+        const found = locateNativeDirectory(lookup({ installed: { '@damurka/jovian-linux-x64': pkg }, present: [join(dir, 'themisto')] }));
+        assert.strictEqual(found.dir, dir);
+    });
+
     await t.test('falls back to a source build', () => {
         const dir = join('repo', 'dist', 'native', 'Release');
         const found = locateNativeDirectory(lookup({ present: [join(dir, 'themisto')] }));

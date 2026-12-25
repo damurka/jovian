@@ -91,7 +91,7 @@ Packagers such as electron-builder put your app in one file, `app.asar`. **Progr
 }
 ```
 
-The other half is in `main.js` already: when `app.isPackaged`, it sets `JOVIAN_NATIVE_DIR` to that folder. Without it, you get `spawn … themisto.exe ENOENT`.
+Jovian then finds them by itself. **Up to 0.3.0 it needs help**, or you get `spawn … themisto.exe ENOENT`: that is why `main.js` sets `JOVIAN_NATIVE_DIR` when `app.isPackaged`. With a newer Jovian you can delete those lines.
 
 - **Build on each system you ship for.** npm installs only the kernels of the computer it runs on.
 - **On macOS**, sign and notarize the unpacked programs with the rest of your app.

@@ -104,7 +104,7 @@ namespace themisto
         return "";
     }
 
-    std::unique_ptr<CellQueue::Turn> CellQueue::reserve(std::string& error)
+    std::unique_ptr<CellQueue::Turn> CellQueue::reserve(std::string& error, bool onlyLooks)
     {
         std::unique_ptr<Turn> turn;
         {
@@ -112,7 +112,7 @@ namespace themisto
             error = refusal();
             if (!error.empty()) return nullptr;
             turn = std::make_unique<Turn>(*this, m_next);
-            m_waiting.push_back({ std::nullopt, m_next++ });
+            m_waiting.push_back({ std::nullopt, m_next++, onlyLooks });
         }
         pump();
         return turn;
@@ -348,11 +348,14 @@ namespace themisto
             frame["error"] = why.empty() ? "Execution error" : why;
         }
 
-        // As the kernel does with what it was sent already, stopOnError takes everything behind it along, unrun.
+        // As the kernel does with what it was sent already, stopOnError takes everything behind it along, unrun;
+        // but not a question that only looks.
         std::deque<Item> aborted;
         if (status != "ok" && cell.stopOnError)
         {
-            aborted.swap(m_waiting);
+            std::deque<Item> kept;
+            for (Item& item : m_waiting) (item.onlyLooks ? kept : aborted).push_back(std::move(item));
+            m_waiting.swap(kept);
             for (const Item& item : aborted)
             {
                 if (!item.cell) m_lost.emplace_back(item.number, kAborted);

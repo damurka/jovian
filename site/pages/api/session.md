@@ -38,7 +38,7 @@ if (!result.success) console.log(result.error.message);
 | `timeout` | 30 000 | Milliseconds, from when the code starts. `0`: no limit. Then the code is interrupted, and `execute()` rejects |
 | `interruptOnTimeout` | `true` | `false`: at the timeout, reject but let the code go on |
 | `allowStdin` | `false` | Let the code [ask questions](../guides/interactive-input.md) |
-| `stopOnError` | `false` | If this fails, skip what waits behind it. Those resolve with `aborted: true` |
+| `stopOnError` | `false` | If this fails, skip the code that waits behind it. It resolves with `aborted: true` |
 | `userExpressions` | | `{ name: 'code' }`: worked out after the code. See below |
 | `silent` | `false` | No count and no history |
 | `storeHistory` | `true` | Keep it in the kernel's history |

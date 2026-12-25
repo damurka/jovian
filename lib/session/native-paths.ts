@@ -59,6 +59,14 @@ function defaultLookup(): NativeLookup {
 }
 
 /**
+ * Electron packs an app in one file, app.asar (node_modules.asar in older ones). It looks like a folder from inside
+ * Electron, but no program can be started from it: those are kept beside it, in app.asar.unpacked.
+ */
+function outsideArchive(dir: string): string {
+    return dir.replace(/\.asar(?=[\\/])/, '.asar.unpacked');
+}
+
+/**
  * Where the kernels are, in order of precedence:
  *   1. JOVIAN_NATIVE_DIR -- an explicit directory (a copy of the binaries, an
  *      app that bundles them elsewhere);
@@ -81,9 +89,17 @@ export function locateNativeDirectory(lookup: NativeLookup = defaultLookup()): N
     if (packageName) {
         const packageJson = lookup.resolvePackageJson(packageName);
         if (packageJson) {
-            const dir = join(dirname(packageJson), 'bin');
+            const packed = join(dirname(packageJson), 'bin');
+            const dir = outsideArchive(packed);
             if (has(dir)) {
                 return { dir, source: 'platform package' };
+            }
+            if (dir !== packed && has(packed)) {
+                throw new Error(
+                    `jovian: the kernels are inside an asar archive (${packed}), and no program can be started from there. ` +
+                    'Have your packager leave them outside: for electron-builder, ' +
+                    '"asarUnpack": ["**/node_modules/@damurka/jovian-*/**"].'
+                );
             }
         }
     }
@@ -124,8 +140,6 @@ export function ensureExecutable(dir: string, platform: string = process.platfor
 /** The supervisor, ready to run (see locateNativeDirectory()). */
 export function supervisorExecutable(): string {
     const { dir } = locateNativeDirectory();
-    // Electron keeps native files outside the asar archive.
-    const nativeDir = dir.replace(/\bnode_modules\.asar\b/, 'node_modules.asar.unpacked');
-    ensureExecutable(nativeDir);
-    return join(nativeDir, process.platform === 'win32' ? 'themisto.exe' : 'themisto');
+    ensureExecutable(dir);
+    return join(dir, process.platform === 'win32' ? 'themisto.exe' : 'themisto');
 }

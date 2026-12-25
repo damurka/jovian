@@ -62,7 +62,7 @@ await manager.createSession({ kernelType: 'python', venvPath: '/projects/a/.venv
 | `timeout` | number | 30 000 | Milliseconds, from when the code starts. `0`: no limit. It stops counting when the code asks for input. |
 | `interruptOnTimeout` | boolean | true | At the timeout, stop the code. `false`: let it go on. |
 | `allowStdin` | boolean | false | Permit `input()` / `readline()`. |
-| `stopOnError` | boolean | false | If this fails, skip what waits behind it. Those resolve `aborted`. |
+| `stopOnError` | boolean | false | If this fails, skip the code that waits behind it. It resolves `aborted`. |
 | `userExpressions` | `Record<string, string>` | — | Expressions evaluated after the code, if it succeeded. |
 | `silent` | boolean | false | No count, no history. |
 | `storeHistory` | boolean | true | Record in the kernel's history (ignored when `silent`). |

@@ -559,12 +559,49 @@ test('Session', async (t) => {
             await flushMicrotasks();
             ws.receive({ type: 'kernelExit', reason: 'boom' });
             await assert.rejects(first, /Session process exited: boom/);
-
-            const second = session.kernelInfo();
-            await flushMicrotasks();
-            const secondRejected = assert.rejects(second, /Session stopped/);
+            await assert.rejects(session.kernelInfo(), /kernel has ended \(boom\)/);
             await session.stop();
-            await secondRejected;
+        });
+        await withFakeWebSocket(async () => {
+            const { session } = await readySession();
+            const waiting = session.kernelInfo();
+            await flushMicrotasks();
+            const rejected = assert.rejects(waiting, /Session stopped/);
+            await session.stop();
+            await rejected;
+        });
+    });
+
+    await t.test('a stopped, killed or disconnected session refuses at once, and sends nothing', async () => {
+        for (const end of ['stop', 'kill', 'disconnect'] as const) {
+            await withFakeWebSocket(async () => {
+                const { session, ws } = await readySession();
+                await session[end]();
+                const sent = ws.sent.length;
+                const calls = {
+                    execute: () => session.execute('1'),
+                    submit: () => session.submit('1'),
+                    complete: () => session.complete('x', 1),
+                    kernelInfo: () => session.kernelInfo(),
+                    readTable: () => session.readTable('x'),
+                    commOpen: () => session.commOpen('t'),
+                    openComm: () => session.openComm('t')
+                };
+                for (const [name, call] of Object.entries(calls)) {
+                    await assert.rejects(call(), /was stopped/, `${name} after ${end}()`);
+                }
+                assert.strictEqual(await session.interrupt(), false);
+                assert.strictEqual(ws.sent.length, sent);
+            });
+        }
+    });
+
+    await t.test('execute() that waits for the session to be ready rejects when it is stopped', async () => {
+        await withFakeWebSocket(async () => {
+            const { session } = await readySession();
+            const waiting = assert.rejects(session.execute('1'), /was stopped|Queue cleared/);
+            session.kill();
+            await waiting;
         });
     });
 
