@@ -358,7 +358,7 @@ A session has one queue, for all its clients. The kernel gets one cell at a time
 
 - **A cell has ended** when its reply and all its output are there. Then `executed` comes.
 - **`timeout`** counts from when the kernel starts on the cell. A question stops it for good. Then the kernel is interrupted.
-- **`stopOnError`**: when the cell fails, those behind it end as `aborted`.
+- **`stopOnError`**: when the cell fails, those behind it end as `aborted`. A question about variables or a table is still answered.
 - **When you leave**, what you sent still runs.
 - **When the kernel ends or restarts**, the queue is emptied. `kernelExit` or `kernelRestarted` says so once, for all.
 

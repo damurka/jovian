@@ -208,6 +208,25 @@ TEST_F(CellQueueTest, StopOnErrorTakesWhatWaitsAlongUnrun)
     EXPECT_EQ(count(sent), 1u);
 }
 
+TEST_F(CellQueueTest, StopOnErrorLeavesAQuestionThatOnlyLooks)
+{
+    add("a", { { "stopOnError", true } });
+    add("b");
+    std::string error;
+    auto turn = queue->reserve(error, true);
+    ASSERT_TRUE(turn);
+    reply("a", { { "status", "error" }, { "evalue", "no" } });
+    idle("a");
+    ASSERT_TRUE(untilTold(2));
+    EXPECT_EQ(frame(1)["id"], "b");
+    EXPECT_EQ(frame(1)["status"], "aborted");
+    EXPECT_EQ(turn->wait({}), "");
+    // and what comes after it has its turn
+    add("c");
+    turn.reset();
+    ASSERT_TRUE(untilSent(2));
+}
+
 TEST_F(CellQueueTest, AnAbortedReplyIsNotFollowedByAnIdle)
 {
     start(100, { 5s, 5s });

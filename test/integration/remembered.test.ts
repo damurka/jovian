@@ -61,6 +61,27 @@ test('the list of variables is remembered until something may have changed it', 
         await jupyter.close();
     });
 
+    await t.test('asked while a cell fails that stops what waits behind it: answered all the same', async () => {
+        const jupyter = new Socket(`${server.ws}/api/kernels/${sessionId}/channels?token=${TOKEN}`);
+        await jupyter.opened;
+        const code = (value: number) => `x <- ${value}; d <- data.frame(a = 1:3); Sys.sleep(0.4); stop("no")`;
+        // a Jupyter client's cell, where the kernel aborts the question
+        jupyter.request('execute_request', { code: code(41), silent: false, store_history: true, user_expressions: {}, allow_stdin: false, stop_on_error: true }, 'fails');
+        await jupyter.waitFor((frame) => frame.header?.msg_type === 'execute_input' && frame.parent_header.msg_id === 'fails');
+        assert.match(valueOf(await server.json(`${base}/variables`), 'x'), /41/);
+        await jupyter.close();
+
+        // one of ours, where the queue does; code that waits is still skipped
+        socket.send({ type: 'execute', id: 'ours', code: code(42), options: { stopOnError: true } });
+        await socket.waitFor((frame) => frame.msg_type === 'execute_input' && frame.parent_msg_id === 'ours');
+        socket.send({ type: 'execute', id: 'behind', code: 'x <- 43' });
+        const [list, table] = await Promise.all([server.json(`${base}/variables`), server.fetch(`${base}/table?name=d`)]);
+        assert.match(valueOf(list, 'x'), /42/);
+        assert.strictEqual(table.status, 200, await table.text());
+        const behind = await socket.waitFor((frame) => frame.type === 'executed' && frame.id === 'behind');
+        assert.strictEqual(behind.status, 'aborted');
+    });
+
     await t.test('callbacks that run while R is idle: never remembered', async (t2) => {
         const has = await server.json(`${base}/r/is_installed`, 'POST', { packages: ['later'] });
         if (!has[0].installed) return t2.skip('later is not installed');

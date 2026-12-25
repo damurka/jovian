@@ -126,9 +126,18 @@ namespace themisto
         json askKernel(SessionRegistry& registry, const std::string& sessionId, const json& expressions, const KernelWait& wait, bool onlyLooks)
         {
             const json options = { { "silent", true }, { "storeHistory", false }, { "userExpressions", expressions } };
-            return call(registry, sessionId, wait, false, [&](const std::string& msgId) {
-                return std::string(registry.sendExecute(sessionId, msgId, "", options, 0, {}, onlyLooks) ? "" : "session not found");
-            });
+            // The kernel aborts what waits behind a cell that failed with stop_on_error, whoever sent it: a Jupyter
+            // client's cells go to it directly, not through our queue. The question has then not been asked: again, once
+            // the kernel is done aborting. Not for ever: a kernel may have another reason.
+            constexpr int kTries = 10;
+            for (int tried = 1;; ++tried)
+            {
+                json reply = call(registry, sessionId, wait, false, [&](const std::string& msgId) {
+                    return std::string(registry.sendExecute(sessionId, msgId, "", options, 0, {}, onlyLooks) ? "" : "session not found");
+                });
+                if (reply.value("status", "") != "aborted" || tried == kTries) return reply;
+                std::this_thread::sleep_for(100ms);
+            }
         }
 
         const json& answerTo(const json& reply, const std::string& key)

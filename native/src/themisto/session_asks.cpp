@@ -255,7 +255,7 @@ namespace themisto
 
         std::string error;
         // (the queue is kept for as long as the turn is)
-        auto reserved = session->queue->reserve(error);
+        auto reserved = session->queue->reserve(error, ask.what == "variables" || ask.what == "table");
         if (!reserved) throw CallError(409, error);
         std::shared_ptr<CellQueue::Turn> turn(reserved.release(), [queue = session->queue](CellQueue::Turn* t) { delete t; });
         session.reset();

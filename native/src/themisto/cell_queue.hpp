@@ -91,8 +91,9 @@ namespace themisto
             CellQueue& m_queue;
             std::uint64_t m_number;
         };
-        // Null, and why, when there is no place.
-        std::unique_ptr<Turn> reserve(std::string& error);
+        // Null, and why, when there is no place. `onlyLooks`: it changes nothing, so a cell that fails with stopOnError
+        // doesn't take it along.
+        std::unique_ptr<Turn> reserve(std::string& error, bool onlyLooks = false);
 
         // Anything running or waiting.
         bool busy() const;
@@ -112,6 +113,7 @@ namespace themisto
         {
             std::optional<Cell> cell; // else a turn
             std::uint64_t number = 0;
+            bool onlyLooks = false; // of a turn: see reserve()
         };
         struct Running
         {
