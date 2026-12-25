@@ -303,7 +303,14 @@ export class SupervisorClient {
             const exePath = supervisorExecutable();
             this.logger.debug(`Spawning supervisor process from: ${exePath}`);
 
-            const args = [...(this.persistent ? ['--idle-shutdown-minutes', String(this.persistent.idleShutdownMinutes)] : []), ...this.args];
+            // Its standard input is a pipe from this process, which the system closes when this process ends, killed or
+            // not: it then ends too. (On Windows Node sees to that, with a job object.)
+            const tied = !this.persistent && process.platform !== 'win32';
+            const args = [
+                ...(this.persistent ? ['--idle-shutdown-minutes', String(this.persistent.idleShutdownMinutes)] : []),
+                ...(tied ? ['--end-with-stdin'] : []),
+                ...this.args
+            ];
             // Persistent: its output (the kernels' start-up lines) goes to a
             // log file beside the state file instead of a pipe, which would
             // outlive this process (and, on Windows, trips libuv when a
@@ -313,13 +320,14 @@ export class SupervisorClient {
             const env = this.forwardKernelOutput && !process.env.ELARA_LOG_LEVEL ? { ...process.env, ELARA_LOG_LEVEL: 'debug' } : process.env;
             const child = spawn(exePath, args, {
                 env,
-                stdio: ['ignore', 'pipe', logFd ?? 'pipe'],
+                stdio: [tied ? 'pipe' : 'ignore', 'pipe', logFd ?? 'pipe'],
                 windowsHide: true,
                 // Persistent: its own process group, so it is not taken down
                 // with this process (Ctrl+C in a terminal, a window reload).
                 detached: this.persistent !== undefined
             });
             this.child = child;
+            child.stdin?.on('error', () => undefined); // (it ended first)
 
             if (logFd !== undefined) closeSync(logFd);
             if (child.stderr) {

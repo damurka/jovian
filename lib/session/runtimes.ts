@@ -67,11 +67,10 @@ async function find(what: 'r' | 'python' | 'stata' | 'ark' | 'jupyter', { home, 
 }
 
 /**
- * Every R installation found, the default one first: $R_HOME, what `R RHOME`
- * prints (R on PATH), on Windows the folders R's installer recorded in the
- * registry, then the usual install locations for the platform, newest first.
- * A directory only counts if it has R's base package in it; the same
- * installation reached two ways is listed once.
+ * Every R installation found, the default one first.
+ *
+ * The order: $R_HOME, what `R RHOME` prints, on Windows the registry, then the usual folders, newest first. A folder
+ * counts only if R's base package is in it. Each is listed once.
  */
 export async function listRInstallations(): Promise<RuntimeInstallation[]> {
     return (await find('r')).installations ?? [];
@@ -89,11 +88,10 @@ export async function listPythonInstallations(): Promise<RuntimeInstallation[]> 
 }
 
 /**
- * Every Stata 17+ installation found, best first: in $STATA_HOME, the usual
- * install locations, on Windows where Stata's installer says it is, and on
- * PATH. A directory only counts if it has Stata's shared library in it. Best
- * means: licensed (a stata.lic next to it) before unlicensed, then the
- * newest version, and StataNow before Stata of the same version.
+ * Every Stata 17+ installation found, the best first.
+ *
+ * It looks in $STATA_HOME, the usual folders, on Windows the installer's entry, and PATH. A folder counts only if
+ * Stata's shared library is in it. Best is: licensed, then the newest version, then StataNow.
  */
 export async function listStataInstallations(): Promise<RuntimeInstallation[]> {
     return (await find('stata')).installations ?? [];
@@ -121,10 +119,10 @@ export interface JupyterKernel {
 }
 
 /**
- * Every installed Jupyter kernel -- each kernelspec folder (kernels/<name>/kernel.json) in $JUPYTER_PATH, the user's
- * data folder and the system's, the first of a name winning as in Jupyter -- with its command ready to start:
- * "{resource_dir}" filled in, the executable resolved on PATH. One whose executable can't be found is listed, not
- * usable. Unreadable kernel.json files are skipped.
+ * Every installed Jupyter kernel, ready to start.
+ *
+ * It looks for kernelspecs in $JUPYTER_PATH, the user's data folder and the system's. The first of a name wins, as in
+ * Jupyter. A kernel whose program can't be found is listed as not usable. A kernel.json that can't be read is skipped.
  */
 export async function listJupyterKernels(): Promise<JupyterKernel[]> {
     return (await find('jupyter')).kernels ?? [];
@@ -143,9 +141,10 @@ export interface RuntimeChoice {
 }
 
 /**
- * The installation of R, Python or Stata to use. With `home`, that one (see RuntimeChoice). Without, the first
- * the list*Installations() function gives that is usable and at least `minVersion`; when none is, the first found
- * (its `usable` / `meetsMinimum` say why it can't be used); undefined when there is none at all.
+ * The installation of R, Python or Stata to use.
+ *
+ * With `home`, that one. Without, the first that is usable and at least `minVersion`. When none is, you get the first
+ * found, and its `usable` and `meetsMinimum` say what is wrong. Undefined when there is none at all.
  */
 export async function findRuntime(kind: 'r' | 'python' | 'stata', choice: RuntimeChoice = {}): Promise<FoundRuntime | undefined> {
     return (await find(kind, choice)).chosen ?? undefined;
@@ -159,9 +158,10 @@ export function findRscript(rHome: string, platform: string = process.platform):
 }
 
 /**
- * R's own libraries other than its base one -- the user library and any site library -- as `.libPaths()` has them
- * in a plain R of that installation (R_LIBS and R_LIBS_USER of this process are not passed on, so it is R's own
- * answer). A caller that puts its own library first lists these after it, so the user's packages stay visible.
+ * The folders where that R finds the user's packages: `.libPaths()` without R's base library.
+ *
+ * R_LIBS and R_LIBS_USER of this process are left out, so it is R's own answer. If you put a library of your own first,
+ * list these after it, and the user's packages stay visible.
  */
 export async function readRLibraries(rHome: string): Promise<string[]> {
     const rscript = findRscript(rHome);

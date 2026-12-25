@@ -83,21 +83,22 @@ export function pythonInstallRequest(request: PythonPackageRequest, options: Pyt
 }
 
 /**
- * Creates the virtual environment at `venvDir` with the Python whose interpreter is `pythonExecutable` when it is
- * missing, or re-creates it when it was made from another Python (the user installed a different one of the same
- * version, or moved it): a venv only works with the python it came from.
+ * Creates the virtual environment at `venvDir` with the Python at `pythonExecutable`, if it is missing.
+ *
+ * One made from another Python is made anew: a virtual environment works only with the Python it came from.
  */
 export async function ensurePythonEnvironment(pythonExecutable: string, venvDir: string, onOutput?: (line: string) => void): Promise<void> {
     await runInstall('python-environment', { python: resolve(pythonExecutable), venv: resolve(venvDir) }, { onOutput });
 }
 
 /**
- * Installs what a request needs into the virtual environment whose python is `venvPythonExecutable` (see
- * {@link venvPython}) -- never in a session's kernel, which may have the very packages being replaced loaded. Every
- * requirement already met means nothing is downloaded, so it is cheap to run before every launch and works offline
- * once set up. Rejects with pip's explanation when the install fails, and with an error named
- * {@link PYTHON_PACKAGES_OFFLINE} when the index can't be reached and what is installed won't do. It knows nothing of
- * the sessions using the environment: SessionManager.ensurePythonPackages() also waits for them.
+ * Installs what a request needs into a virtual environment. `venvPythonExecutable` is its python: see
+ * {@link venvPython}.
+ *
+ * If every requirement is met, nothing is downloaded. So you can call it before every launch, also offline. It rejects
+ * with pip's explanation, or with an error named {@link PYTHON_PACKAGES_OFFLINE} when the index can't be reached.
+ *
+ * It knows nothing of sessions that use the environment. SessionManager.ensurePythonPackages() waits for them.
  */
 export async function ensurePythonPackages(venvPythonExecutable: string, request: PythonPackageRequest, options: PythonPackageOptions = {}): Promise<PythonPackageResult> {
     return runInstall('python', { ...pythonInstallRequest(request, options), python: resolve(venvPythonExecutable) }, { onOutput: options.onOutput });

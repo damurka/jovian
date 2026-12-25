@@ -1,5 +1,5 @@
 """A Jovian client in Python, to show how little one has to do: Themisto finds R, Python and Stata, queues and times
-what runs, remembers it and starts Shiny apps. See docs/guides/writing-a-wrapper.md.
+what runs, remembers it and starts Shiny apps. See site/pages/guides/writing-a-wrapper.md.
 
     pip install websocket-client
     python examples/python-client/jovian.py dist/native/Release/themisto

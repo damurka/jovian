@@ -1,5 +1,5 @@
 # x64-linux with every library built with ThreadSanitizer, for finding data races in Themisto
-# (docs/development.md). Without it, what ZeroMQ and ixwebsocket synchronise is invisible to the checker,
+# (site/pages/development.md). Without it, what ZeroMQ and ixwebsocket synchronise is invisible to the checker,
 # and it reports races that aren't there. For testing only: nothing that ships uses it.
 set(VCPKG_TARGET_ARCHITECTURE x64)
 set(VCPKG_CRT_LINKAGE dynamic)

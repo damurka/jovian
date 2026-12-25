@@ -24,9 +24,10 @@ export interface EnsureRPackageRequest {
 }
 
 /**
- * How far an install has got. `waiting`: another process is installing into the same library; `checking`: looking
- * in the repos for what is needed; `downloading` the `total` packages; `installing` them, `done` so far;
- * `retrying` downloads that broke off.
+ * How far an install has got.
+ *
+ * `waiting`: another process installs into the same library. `checking`: looking for what is needed. `downloading` the
+ * `total` packages. `installing` them, `done` so far. `retrying` downloads that broke off.
  */
 export interface RPackageProgress {
     phase: 'waiting' | 'checking' | 'downloading' | 'installing' | 'retrying';
@@ -59,9 +60,11 @@ export const R_PACKAGES_OFFLINE = 'RPackagesOffline';
 export const PACKAGES_IN_USE = 'PackagesInUse';
 
 /**
- * What an install that would replace packages does while sessions have them loaded (on Windows a
- * loaded package's files can't be replaced): `wait` until they end (the default), `defer` -- reject with an error
- * named {@link PACKAGES_IN_USE}, installing nothing, for the caller to try again later -- or `proceed` regardless.
+ * What an install does when sessions have loaded the packages it would replace. (On Windows, their files can't be
+ * replaced.)
+ *
+ * `wait` until they end, unless you say otherwise. `defer`: install nothing, and reject with an error named
+ * {@link PACKAGES_IN_USE}. `proceed` regardless.
  */
 export type WhenInUse = 'wait' | 'defer' | 'proceed';
 

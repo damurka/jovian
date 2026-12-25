@@ -1,6 +1,6 @@
 import type { JupyterMessage, MessageChannel, MessageTopic } from '../types/messages.js';
 
-/** A message as the supervisor sends it (docs/protocol.md). */
+/** A message as the supervisor sends it (site/pages/protocol.md). */
 export interface RawEnvelope {
     channel: MessageChannel;
     topic: string;

@@ -1,0 +1,170 @@
+/* Jovian's own look, over Docly's: the colours of Jupiter's bands, on white or on the dark of space. */
+@font-face { font-family: Bricolage; src: url(fonts/bricolage.woff2) format("woff2"); font-weight: 200 800; font-display: swap; }
+@font-face { font-family: Source; src: url(fonts/source.woff2) format("woff2"); font-weight: 200 900; font-display: swap; }
+@font-face { font-family: Source; src: url(fonts/source-italic.woff2) format("woff2"); font-weight: 200 900; font-style: italic; font-display: swap; }
+@font-face { font-family: JetBrains; src: url(fonts/jetbrains.woff2) format("woff2"); font-weight: 100 800; font-display: swap; }
+
+:root {
+  --font: Source, "Segoe UI", system-ui, sans-serif;
+  --display: Bricolage, Source, "Segoe UI", sans-serif;
+  --mono: JetBrains, ui-monospace, Consolas, monospace;
+  --bands: linear-gradient(90deg, #9a6a55 0 9%, #ecd2b0 0 17%, #b5552f 0 34%, #f3e2c8 0 47%, #a84a28 0 66%, #e7c49b 0 78%, #c98a5e 0 90%, #85594c 0);
+  --accent: #ad3f19; --accent-text: #fff;
+  --bg: #fff; --bg-subtle: #f8f5f2; --bg-hover: #f1ebe6; --band: #fff;
+  --text: #241d2d; --text-muted: #5c5365; --text-faint: #857c8e; --border: #e8e1dc;
+  --code-bg: #faf7f5; --code-bg-2: #faf7f5; --code-text: #2a2233; --code-muted: #776d80; --code-line: #e8e1dc;
+  --tok-str: #1c7458; --tok-num: #ad3f19; --tok-key: #2b5fa8; --tok-kw: #83389b; --tok-com: #776d80; --tok-lit: #b02a5b;
+  --space: #171120;
+}
+:root[data-theme="dark"] {
+  --accent: #f4a56c; --accent-text: #20130a;
+  --bg: #131019; --bg-subtle: #1b1724; --bg-hover: #262031; --band: #131019;
+  --text: #eee8f0; --text-muted: #b5abbc; --text-faint: #8d8397; --border: #2f2839;
+  --code-bg: #1a1622; --code-bg-2: #1a1622; --code-text: #ece5ee; --code-muted: #998fa3; --code-line: #2f2839;
+  --tok-str: #8fd9b6; --tok-num: #f7b67b; --tok-key: #9cc6f5; --tok-kw: #dba8ec; --tok-com: #8d8397; --tok-lit: #ff9db4;
+  --space: #0d0a13;
+}
+
+/* ---- The frame ---- */
+body { font-size: 16px; }
+/* R's <- and JavaScript's => are two characters, and are to look so */
+:is(pre, code, .code-body), :is(pre, code, .code-body) * { font-variant-ligatures: none !important; font-feature-settings: "liga" 0, "calt" 0 !important; }
+.header::before { content: ""; position: absolute; inset: 0 0 auto; height: 4px; background: var(--bands); }
+.brand { font-family: var(--display); font-size: 19px; font-weight: 700; letter-spacing: -.01em; }
+.subnav-tab { font-size: 15.5px; }
+@media (max-width: 360px) { .brand span { display: none; } }
+.nav-link { font-size: 15px; padding: 6px 10px; }
+.nav-heading { font-size: 13px; font-weight: 700; letter-spacing: 0; text-transform: none; color: var(--text); }
+.toc-title { font-size: 14px; letter-spacing: 0; text-transform: none; }
+.toc-list { gap: 9px; }
+/* ---- Reading ---- */
+.guide h1, .guide h2, .guide h3 { font-family: var(--display); text-wrap: balance; }
+.guide h1 { font-size: 44px; font-weight: 700; line-height: 1.08; letter-spacing: -.025em; }
+@media (min-width: 1101px) { .guide-layout:not(.no-toc) { grid-template-columns: minmax(0, 740px) minmax(200px, 250px); } }
+.guide-body { font-size: 17.5px; line-height: 1.68; }
+.guide-body p, .guide-body li { text-wrap: pretty; }
+.guide-body > p:first-child { font-size: 20px; line-height: 1.55; color: var(--text-muted); }
+.guide-body > p:first-child strong { color: var(--text); }
+.guide-body h2 { margin: 60px 0 14px; font-size: 29px; font-weight: 680; }
+.guide-body h3 { margin: 38px 0 10px; font-size: 21px; font-weight: 650; }
+.guide-body li { margin: 7px 0; }
+.guide-body li::marker { color: var(--accent); }
+.guide-body p a, .guide-body li a, .guide-body td a { text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 35%, transparent); text-underline-offset: 3px; }
+.guide-body p a:hover, .guide-body li a:hover, .guide-body td a:hover { text-decoration-color: currentColor; }
+/* A long name or path is broken, or a phone scrolls the whole page sideways */
+.guide h1, .guide-body :not(pre) { overflow-wrap: anywhere; }
+.guide-body td, .guide-body th { overflow-wrap: break-word; }
+.md code { font-size: .845em; padding: .1em .35em; border: 0; background: var(--bg-hover); }
+.guide-body h2 code, .guide-body h3 code { font-size: .86em; padding: 0; background: none; }
+.md blockquote { padding: 14px 20px; border: 0; border-radius: 10px; background: var(--bg-subtle); }
+.md blockquote > :last-child { margin-bottom: 0; }
+
+.md table { font-size: 16px; line-height: 1.55; }
+.md th { padding: 0 16px 8px 0; background: none; border-bottom: 2px solid var(--text); font-size: 15px; }
+.md td { padding: 12px 16px 12px 0; }
+.md tbody tr:nth-child(even) td { background: none; }
+.md td:first-child { min-width: 9em; }
+
+.code-card { border-radius: 12px; box-shadow: none; }
+.code-card.code-inline { margin: 6px 0 26px; }
+.code-head { padding-top: 6px; padding-bottom: 0; border: 0; }
+.code-body { font-size: 14px; line-height: 1.7; }
+
+/* What one can do with a page is there when it is looked for */
+.page-actions { opacity: .75; }
+.page-actions:hover, .page-actions:focus-within { opacity: 1; }
+
+/* ---- Cards: the first page of a tab, and the home page ---- */
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 16px; margin: 0 0 24px; }
+.cards a { display: block; padding: 20px 22px 22px; border: 1px solid var(--border); border-radius: 14px; background: var(--bg); color: var(--text-muted); font-size: 16px; line-height: 1.5; }
+.cards a:hover { border-color: var(--accent); background: var(--bg-subtle); text-decoration: none; }
+.cards b { display: block; margin-bottom: 4px; color: var(--text); font-family: var(--display); font-size: 19px; font-weight: 650; line-height: 1.3; }
+
+/* ---- Home ---- */
+.landing:has(.hero) > h1, .landing:has(.hero) > .page-actions { display: none; }
+.landing:has(.hero) .guide-body { font-size: 18px; }
+.main-guide:has(.hero) { overflow-x: clip; }
+.guide-layout:has(.hero) { padding-top: 0; }
+/* As wide as the window, with what is in it as wide as the rest */
+.wide { margin-inline: calc(50% - 50vw); padding-inline: calc(50vw - 50%); }
+.hero { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); align-items: center; gap: 24px; margin-block: 0; padding-block: 0; border: 0; background: var(--space); color: #f3ecf4; }
+.hero h1 { margin: 0 0 20px; font-size: clamp(40px, 5.4vw, 68px); font-weight: 740; line-height: 1; letter-spacing: -.035em; }
+.hero p { max-width: 31em; margin: 0 0 28px; color: #cfc4d4; font-size: 20px; line-height: 1.5; }
+.hero div { padding: 72px 0; }
+.hero img { display: block; width: 100%; height: auto; border: 0; border-radius: 0; }
+.hero .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 0; }
+.guide-body .hero .go { text-decoration: none; }
+.hero .go { padding: 12px 22px; border-radius: 10px; background: #f4a56c; color: #20130a; font-weight: 650; font-size: 18px; }
+.hero .go:hover { background: #ffbd8b; text-decoration: none; }
+.hero .actions code { padding: 12px 16px; border: 1px solid #4a3e56; border-radius: 10px; background: none; color: #f3ecf4; font-size: 15.5px; }
+.landing:has(.hero) .guide-body h2 { margin: 88px 0 10px; font-size: 38px; letter-spacing: -.02em; line-height: 1.1; }
+.guide-body h2 + .cards, .guide-body h2 + .facts { margin-top: 24px; }
+.landing:has(.hero) .guide-body h2 + p { max-width: 38em; margin-bottom: 28px; color: var(--text-muted); font-size: 19px; }
+
+/* Code, and what came of it */
+.shown { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); margin: 0 0 20px; border: 1px solid var(--border); border-radius: 16px; overflow: hidden; }
+.shown .code-card.code-inline { margin: 0; border: 0; border-radius: 0; }
+.shown figure { display: flex; flex-direction: column; justify-content: center; margin: 0; padding: 24px; border-left: 1px solid var(--border); background: #fff; color: #241d2d; }
+.shown figure img { align-self: center; width: 100%; max-width: 330px; height: auto; border: 0; border-radius: 0; }
+.shown figure pre { margin: 0; padding: 0; background: none; color: inherit; font-size: 17px; white-space: pre-wrap; }
+.facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 40px; }
+.facts p { margin: 0; padding-top: 18px; border-top: 4px solid #b5552f; color: var(--text-muted); font-size: 17px; line-height: 1.55; }
+.facts p:nth-child(2) { border-color: #dba872; }
+.facts p:nth-child(3) { border-color: #85594c; }
+.facts b { display: block; margin-bottom: 4px; color: var(--text); font-family: var(--display); font-size: 21px; font-weight: 650; }
+
+@media (max-width: 820px) {
+  .guide h1 { font-size: 34px; }
+  .guide-body { font-size: 17px; }
+  .guide-body h2 { font-size: 25px; }
+  .hero { grid-template-columns: 1fr; gap: 0; padding-bottom: 24px; }
+  .hero div { padding: 48px 0 0; }
+  .landing:has(.hero) .guide-body h2 { margin-top: 64px; font-size: 30px; }
+  .hero img { max-width: 620px; margin: 12px auto 0; }
+  .shown, .facts { grid-template-columns: minmax(0, 1fr); }
+  .facts { gap: 28px; }
+  .shown figure { border: 0; border-top: 1px solid var(--border); }
+}
+/* Pictures of the docs */
+.guide-body p > img, .landing .picture { border: 1px solid var(--border); border-radius: 12px; }
+.landing .picture { display: block; width: 100%; max-width: 820px; height: auto; margin-top: 28px; }
+
+/* ---- Diagrams (Mermaid's colours are Docly's: here they are Jupiter's) ---- */
+.guide-body .diagram { margin: 26px 0 30px; padding: 26px 20px; border: 0; border-radius: 16px; background: var(--bg-subtle); overflow-x: auto; }
+.diagram pre.mermaid { margin: 0; padding: 0; border: 0; background: none; text-align: center; }
+.diagram svg { max-width: 100%; height: auto; }
+.diagram .node :is(rect, circle, polygon, path), .diagram rect.actor { fill: var(--bg) !important; stroke: #c98a5e !important; stroke-width: 1.5px !important; }
+.diagram .cluster rect { fill: color-mix(in srgb, #dba872 12%, transparent) !important; stroke: none !important; }
+.diagram .edgePaths path, .diagram .actor-line, .diagram :is(.messageLine0, .messageLine1) { stroke: var(--text-faint) !important; }
+.diagram marker :is(path, circle) { fill: var(--text-faint) !important; stroke: var(--text-faint) !important; }
+.diagram rect.note { fill: color-mix(in srgb, #dba872 28%, var(--bg)) !important; stroke: none !important; }
+.diagram .labelBox, .diagram .loopLine { stroke: #c98a5e !important; fill: var(--bg) !important; }
+.diagram .edgeLabel :is(rect, .labelBkg, p) { background: var(--bg-subtle) !important; border: 0 !important; }
+.diagram :is(.nodeLabel, .edgeLabel, .cluster-label, .label) :is(p, span), .diagram :is(.nodeLabel, .edgeLabel) { color: var(--text) !important; font-family: var(--font) !important; }
+.diagram :is(text, tspan) { fill: var(--text) !important; font-family: var(--font) !important; }
+
+/* ---- Problems, and the box that finds one ---- */
+.guide-body details { border-bottom: 1px solid var(--border); }
+.guide-body h2 + details { border-top: 1px solid var(--border); }
+.guide-body summary { position: relative; padding: 14px 40px 14px 0; font-weight: 600; line-height: 1.5; cursor: pointer; list-style: none; }
+.guide-body summary::-webkit-details-marker { display: none; }
+.guide-body summary::after { content: ""; position: absolute; right: 12px; top: 21px; width: 8px; height: 8px; border: solid var(--text-faint); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.guide-body details[open] > summary::after { top: 25px; transform: rotate(225deg); }
+.guide-body summary:hover { color: var(--accent); }
+.guide-body summary code { padding: 0; background: none; font-size: .88em; font-weight: 600; }
+.guide-body details > :not(summary) { max-width: 66ch; }
+.guide-body details > :last-child { margin-bottom: 22px; }
+.find { margin: 32px 0 0; }
+.find label { display: block; margin-bottom: 8px; font-family: var(--display); font-size: 21px; font-weight: 650; }
+.find input { width: 100%; padding: 15px 18px; border: 2px solid var(--border); border-radius: 12px; background: var(--bg); color: var(--text); font: 17px var(--font); }
+.find input:focus { border-color: var(--accent); outline: 0; }
+.find p { min-height: 1.6em; margin: 8px 0 0; color: var(--text-muted); font-size: 15.5px; }
+.finding .callout, .finding [hidden] { display: none; }
+.finding h2 { margin-top: 28px; font-size: 21px; }
+
+/* On a phone a wide diagram keeps a size that can be read, and is moved sideways */
+@media (max-width: 640px) {
+    .diagram { overflow-x: auto; }
+    .diagram :has(> svg) { justify-content: flex-start; text-align: left; overflow: visible; }
+    .diagram svg { min-width: 620px; }
+}

@@ -1,0 +1,49 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<base target="_blank">
+<style>
+body { margin: 0; padding: 2px; font: 14px system-ui, sans-serif; color: #241d2d; background: #fff; }
+:root.dark { color-scheme: dark; }
+.dark body { color: #eee8f0; background: #131019; }
+.dark :is(th, td) { border-color: #2f2839; }
+table { border-collapse: collapse; font-size: 13px; }
+th, td { padding: 4px 10px; text-align: right; border-bottom: 1px solid #e8e1dc; }
+/* R's help, in a narrow place */
+pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+table[role=presentation] :is(th, td), table[summary] :is(th, td) { text-align: left; vertical-align: top; padding: 4px 8px 4px 0; overflow-wrap: break-word; }
+</style>
+</head>
+<body>
+<script>
+// An output's HTML, with its scripts, in a frame that may not reach the page around it (its `sandbox`): it is given the
+// HTML in a message and tells its height in another. Later ones say whether the page is light or dark.
+addEventListener('message', (event) => {
+    if (event.source === parent && typeof event.data?.dark === 'boolean') document.documentElement.classList.toggle('dark', event.data.dark);
+});
+addEventListener('message', function show(event) {
+    if (event.source !== parent || typeof event.data?.html !== 'string') return;
+    removeEventListener('message', show);
+    const box = document.createElement('div');
+    box.innerHTML = event.data.html;
+    document.body.append(box);
+    // Scripts set as HTML don't run: each is put in again, one after the other, as a page would run them.
+    (async () => {
+        for (const old of [...box.querySelectorAll('script')]) {
+            const script = document.createElement('script');
+            for (const { name, value } of old.attributes) script.setAttribute(name, value);
+            script.textContent = old.textContent;
+            const loaded = script.src ? new Promise((done) => { script.onload = script.onerror = done; }) : undefined;
+            script.async = false;
+            old.replaceWith(script);
+            await loaded;
+        }
+    })();
+    const tell = () => parent.postMessage({ height: Math.ceil(document.documentElement.getBoundingClientRect().height) }, '*');
+    new ResizeObserver(tell).observe(document.documentElement);
+    tell();
+});
+</script>
+</body>
+</html>

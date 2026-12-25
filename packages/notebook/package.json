@@ -1,0 +1,38 @@
+{
+  "name": "@damurka/jovian-notebook",
+  "version": "0.0.0-development",
+  "private": true,
+  "description": "A notebook page for Themisto (themisto --notebook) and for a Jupyter Server",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
+    "test:browser": "node --test --test-force-exit test/browser/*.test.ts"
+  },
+  "devDependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-python": "^6.2.1",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/legacy-modes": "^6.5.5",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.5",
+    "@fontsource-variable/bricolage-grotesque": "^5.3.2",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@fontsource-variable/source-sans-3": "^5.3.2",
+    "@lezer/highlight": "^1.2.5",
+    "@types/markdown-it": "^14.2.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "katex": "^0.19.1",
+    "markdown-it": "^15.2.1",
+    "playwright-core": "1.66.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "~5.9",
+    "vite": "^8.4.6"
+  }
+}

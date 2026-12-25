@@ -1,4 +1,4 @@
-// What a client in any language relies on (docs/guides/writing-a-wrapper.md), with nothing but frames and HTTP: Themisto
+// What a client in any language relies on (site/pages/guides/writing-a-wrapper.md), with nothing but frames and HTTP: Themisto
 // queues, times, interrupts, remembers and starts apps itself. And the same through lib.
 import { test } from 'node:test';
 import { spawnSync } from 'node:child_process';

@@ -289,7 +289,12 @@ def __carpo_run(code, g):
             evalue = str(e)
         except BaseException:
             evalue = "<unprintable " + ename + ">"
-        tb_lines = traceback.format_exception(type(e), e, e.__traceback__)
+        # From the user's own code on: the frames that lead to it are ours.
+        # (None when it never ran, as with a syntax error.)
+        tb = e.__traceback__
+        while tb is not None and tb.tb_frame.f_code.co_filename != "<carpo>":
+            tb = tb.tb_next
+        tb_lines = traceback.format_exception(type(e), e, tb)
     return (status, has_result, result_repr, ename, evalue, tb_lines)
 
 

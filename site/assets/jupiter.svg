@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 480" font-family="system-ui, 'Segoe UI', sans-serif">
+  <style>.does { font-size: 16px; font-weight: 400; fill: #cbbfd0; } @media (max-width: 440px) { text { font-size: 26px; } .does { font-size: 21px; } }</style>
+  <defs>
+    <clipPath id="disc"><circle cx="360" cy="240" r="130"/></clipPath>
+    <!-- The edges of the bands are stirred, as Jupiter's are -->
+    <filter id="stir" x="-10%" y="-10%" width="120%" height="120%">
+      <feTurbulence type="fractalNoise" baseFrequency=".006 .045" numOctaves="4" seed="11"/>
+      <feDisplacementMap in="SourceGraphic" scale="34" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <radialGradient id="shade" cx=".34" cy=".32" r=".78">
+      <stop offset="0" stop-color="#fff3df" stop-opacity=".28"/>
+      <stop offset=".45" stop-color="#2a1220" stop-opacity="0"/>
+      <stop offset=".8" stop-color="#1a0b18" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#0c0611" stop-opacity=".9"/>
+    </radialGradient>
+    <radialGradient id="glow"><stop offset=".62" stop-color="#e08a4e" stop-opacity=".3"/><stop offset="1" stop-color="#e08a4e" stop-opacity="0"/></radialGradient>
+  </defs>
+  <circle cx="360" cy="240" r="236" fill="url(#glow)"/>
+  <!-- The orbits. The far half of each is behind the planet -->
+  <g fill="none" stroke="#f4dcc4" stroke-opacity=".28" stroke-width="1.3" transform="rotate(-14 360 240)">
+    <path d="M164 240a196 114 0 0 1 392 0"/><path d="M112 240a248 144 0 0 1 496 0"/><path d="M60 240a300 174 0 0 1 600 0"/>
+  </g>
+  <g clip-path="url(#disc)">
+    <g transform="translate(360 240) scale(.735) translate(-320 -280)">
+    <g transform="rotate(-8 320 280)" filter="url(#stir)">
+      <path fill="#d9b48f" d="M100 60h440v440H100z"/>
+      <path fill="#9a6a55" d="M100 80h440v42H100z"/>
+      <path fill="#ecd2b0" d="M100 140h440v34H100z"/>
+      <path fill="#b5552f" d="M100 188h440v44H100z"/>
+      <path fill="#8a3a22" d="M100 210h440v10H100z"/>
+      <path fill="#f3e2c8" d="M100 240h440v46H100z"/>
+      <path fill="#dba872" d="M100 262h440v7H100z"/>
+      <path fill="#a84a28" d="M100 298h440v48H100z"/>
+      <path fill="#7b3220" d="M100 318h440v9H100z"/>
+      <path fill="#e7c49b" d="M100 356h440v28H100z"/>
+      <path fill="#b27b5c" d="M100 394h440v20H100z"/>
+      <path fill="#85594c" d="M100 424h440v70H100z"/>
+    </g>
+    <g transform="rotate(-8 320 280)">
+      <ellipse cx="392" cy="350" rx="42" ry="23" fill="#f0d3ae" opacity=".75"/>
+      <ellipse cx="392" cy="350" rx="33" ry="17" fill="#c04a26"/>
+      <ellipse cx="389" cy="348" rx="19" ry="8" fill="#dd7a4c"/>
+    </g>
+    </g>
+    <circle cx="360" cy="240" r="131" fill="url(#shade)"/>
+  </g>
+  <g fill="none" stroke="#f4dcc4" stroke-opacity=".55" stroke-width="1.3" transform="rotate(-14 360 240)">
+    <path d="M164 240a196 114 0 0 0 392 0"/><path d="M112 240a248 144 0 0 0 496 0"/><path d="M60 240a300 174 0 0 0 600 0"/>
+  </g>
+  <!-- The moons, with a gap in the orbit around each, and their names outside it -->
+  <g font-size="20" font-weight="650" fill="#fff" stroke="#120d19">
+    <circle cx="148" cy="152" r="10" fill="#f3e2c8" stroke-width="6"/><text stroke="none" x="134" y="110" text-anchor="middle">Themisto<tspan x="134" dy="21" class="does">looks after them</tspan></text>
+    <circle cx="123" cy="383" r="13" fill="#8fc0f2" stroke-width="6"/><text stroke="none" x="101" y="417" text-anchor="middle">Elara<tspan x="101" dy="21" class="does">runs R</tspan></text>
+    <circle cx="490" cy="378" r="13" fill="#ffd166" stroke-width="6"/><text stroke="none" x="510" y="410" text-anchor="start">Carpo<tspan x="510" dy="21" class="does">runs Python</tspan></text>
+    <circle cx="639" cy="139" r="13" fill="#86dcc0" stroke-width="6"/><text stroke="none" x="665" y="93" text-anchor="middle">Callisto<tspan x="665" dy="21" class="does">runs Stata</tspan></text>
+  </g>
+</svg>

@@ -221,7 +221,9 @@ namespace themisto
                 { "started", isoTime(m_started) },
                 { "last_activity", isoTime(std::chrono::system_clock::now() - std::chrono::milliseconds(m_activity.idleMs())) },
                 { "connections", m_activity.openConnections() },
-                { "kernels", sessions.size() }
+                { "kernels", sessions.size() },
+                // (what a Jupyter Server has not: the page asks for variables and tables only here)
+                { "themisto", true }
             });
         }));
 

@@ -11,10 +11,11 @@
 // kernel carries its own R code (hera) and installs nothing, and a hera in your
 // own R library is not what it runs.
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { currentTarget, PACKAGE } from './release.mjs';
 
 const args = process.argv.slice(2);
@@ -123,10 +124,38 @@ if (quiet.status === 0 && noise.length === 0) {
     console.error(`FAIL quiet by default (exit ${quiet.status}); noisy lines:\n${noise.slice(0, 5).join('\n')}\n${quiet.status === 0 ? '' : `${quiet.stdout}${quiet.stderr}`.slice(-600)}`);
 }
 
+// `themisto --notebook` finds the page beside itself.
+const bin = join(project, 'node_modules', ...PACKAGE.split('/').slice(0, -1), `${PACKAGE.split('/').pop()}-${target}`, 'bin');
+let page = '';
+const server = spawn(join(bin, process.platform === 'win32' ? 'themisto.exe' : 'themisto'), ['--notebook', '--root-dir', project], { stdio: ['ignore', 'pipe', 'inherit'] });
+try {
+    const line = await new Promise((done, failed) => {
+        server.once('error', failed);
+        server.once('exit', (code) => failed(new Error(`themisto exited with ${code}`)));
+        createInterface({ input: server.stdout }).on('line', (text) => text.includes('supervisorReady') && done(text));
+        setTimeout(() => failed(new Error('themisto was not ready in 30 s')), 30_000).unref();
+    });
+    const { url, token } = JSON.parse(line);
+    const get = async (path) => {
+        const response = await fetch(new URL(path, url), { headers: { authorization: `Bearer ${token}` } });
+        if (!response.ok) throw new Error(`${path}: ${response.status}`);
+        return response.text();
+    };
+    const script = /src="\.\/(assets\/[^"]+\.js)"/.exec(await get('/notebook/'))?.[1];
+    if (!script || (await get(`/notebook/${script}`)).length < 10_000) throw new Error('the page or its script is not there');
+    page = 'ok';
+    console.log('ok   themisto --notebook');
+} catch (error) {
+    console.error(`FAIL themisto --notebook: ${error.message}`);
+} finally {
+    server.kill();
+    await new Promise((done) => server.exitCode === null && server.signalCode === null ? server.once('exit', done) : done());
+}
+
 // Nothing may have been installed into the scratch library: the kernel's own R
 // code is built in.
 let exitCode = smoke.status ?? 1;
-if (cjs.status !== 0) exitCode = 1;
+if (cjs.status !== 0 || !page) exitCode = 1;
 if (quiet.status !== 0 || noise.length > 0) exitCode = 1;
 const installed = existsSync(rlib) ? readdirSync(rlib) : [];
 if (installed.length > 0) {

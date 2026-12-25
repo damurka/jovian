@@ -42,6 +42,8 @@ namespace themisto
         bool webSockets = false;
         // The Jupyter Server API, with the files under this folder.
         std::optional<std::string> jupyterRoot;
+        // The notebook page's files (packages/notebook, built), served at <base>notebook/. Needs jupyterRoot.
+        std::optional<std::string> notebookPage;
         // Log browsers in through JupyterHub (which is then also one of `authenticators`) instead of our own page.
         std::shared_ptr<JupyterHub> hub;
         std::size_t maxQueuedBytes = Outbox::kDefaultMaxQueued;
@@ -93,6 +95,7 @@ namespace themisto
         void mountInstalls();
         void mountWebSockets();
         void mountApps();
+        void mountNotebook();
         void mountLogin();
         void mountHubLogin();
         // A login's own: tabs that a browser opens again all set out at once.

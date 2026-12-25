@@ -339,8 +339,7 @@ test('stopped by a signal, as JupyterHub, systemd and Ctrl+C do it, or killed: i
         }
     };
     const marker = join(temporaryFolder(), 'ended');
-    // macOS has nothing that ends a killed one's
-    for (const signal of ['SIGTERM', 'SIGINT', ...(process.platform === 'linux' ? ['SIGKILL'] : [])] as NodeJS.Signals[]) {
+    for (const signal of ['SIGTERM', 'SIGINT', 'SIGKILL'] as NodeJS.Signals[]) {
         const server = await Themisto.start();
         const { sessionId, pid } = await server.createR();
         await server.json(`/sessions/${sessionId}/execute`, 'POST', { code: `invisible(reg.finalizer(globalenv(), function(e) file.create("${marker}-${signal}"), onexit = TRUE))` });

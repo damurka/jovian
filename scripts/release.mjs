@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 // Stages the npm packages under dist/release/. Nothing here publishes; see
-// docs/releasing.md and .github/workflows/release.yml.
+// site/pages/releasing.md and .github/workflows/release.yml.
 //
 //   node scripts/release.mjs main     --version 0.1.0
-//   node scripts/release.mjs platform --version 0.1.0 [--target win32-x64] [--from dist/native/Release]
+//   node scripts/release.mjs platform --version 0.1.0 [--target win32-x64] [--from dist/native/Release] [--page dist/notebook]
 //
 // `main` stages @scope/jovian (the TypeScript library + the hera R package);
 // `platform` stages @scope/jovian-<os>-<cpu> (the prebuilt kernels for one
-// platform, which the main package pulls in through optionalDependencies).
+// platform and the notebook page, which the main package pulls in through optionalDependencies).
 
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -26,7 +26,7 @@ export const TARGETS = {
     'linux-arm64': { os: 'linux', cpu: 'arm64' },
     'darwin-x64': { os: 'darwin', cpu: 'x64' },
     'darwin-arm64': { os: 'darwin', cpu: 'arm64' }
-    // Not supported (see docs/releasing.md): win32-arm64, because R for Windows on
+    // Not supported (see site/pages/releasing.md): win32-arm64, because R for Windows on
     // ARM64 is experimental and not on CRAN; linux-armhf, which needs a 32-bit ARM
     // build and test setup that GitHub's runners cannot provide.
 };
@@ -59,7 +59,7 @@ function common(version) {
         license: 'MIT',
         author: 'David Kariuki',
         repository: { type: 'git', url: `git+${REPOSITORY}.git` },
-        homepage: `${REPOSITORY}#readme`,
+        homepage: 'https://jovian.damurka.com/',
         bugs: { url: `${REPOSITORY}/issues` },
         publishConfig: { access: 'public', provenance: true }
     };
@@ -85,7 +85,7 @@ export function mainManifest(version) {
             './package.json': './package.json'
         },
         engines: { node: '>=22.13.0' },
-        files: ['lib', 'docs', 'README.md', 'CHANGELOG.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md'],
+        files: ['lib', 'README.md', 'CHANGELOG.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md'],
         optionalDependencies
     };
 }
@@ -128,7 +128,6 @@ export function stageMain(version, out = OUT) {
 
     // hera, the R kernel's own R code, is built into elara: nothing of it ships here.
 
-    cpSync(join(ROOT, 'docs'), join(dir, 'docs'), { recursive: true });
     cpSync(join(ROOT, 'README.md'), join(dir, 'README.md'));
     cpSync(join(ROOT, 'CHANGELOG.md'), join(dir, 'CHANGELOG.md'));
     cpSync(join(ROOT, 'LICENSE'), join(dir, 'LICENSE'));
@@ -137,7 +136,7 @@ export function stageMain(version, out = OUT) {
     return dir;
 }
 
-export function stagePlatform(version, target, from, out = OUT) {
+export function stagePlatform(version, target, from, out = OUT, page = join(ROOT, 'dist', 'notebook')) {
     if (!TARGETS[target]) {
         throw new Error(`unknown --target '${target}' (one of ${Object.keys(TARGETS).join(', ')})`);
     }
@@ -148,6 +147,10 @@ export function stagePlatform(version, target, from, out = OUT) {
         if (!existsSync(join(source, exe(required)))) {
             throw new Error(`${join(source, exe(required))} not found: build the native targets first.`);
         }
+    }
+
+    if (!existsSync(join(page, 'index.html'))) {
+        throw new Error(`${join(page, 'index.html')} not found: build the notebook page first (npm run build:notebook).`);
     }
 
     const dir = join(out, `${DIR_NAME}-${target}`);
@@ -165,6 +168,8 @@ export function stagePlatform(version, target, from, out = OUT) {
         if (!win) chmodSync(join(bin, name), 0o755);
         shipped.push(name);
     }
+    // Where `themisto --notebook` looks for it, whatever language started it.
+    cpSync(page, join(bin, 'notebook'), { recursive: true });
 
     writeFileSync(join(dir, 'README.md'),
         `# ${PACKAGE}-${target}\n\nPrebuilt kernels (${KERNELS.filter((k) => shipped.includes(exe(k))).join(', ')}) for ${target}.\n` +
@@ -193,10 +198,10 @@ function main() {
         } else if (command === 'platform') {
             const target = args.target ?? currentTarget();
             const from = args.from ?? join(ROOT, 'dist', 'native', 'Release');
-            const { dir, shipped } = stagePlatform(validateVersion(args.version), target, from);
-            console.log(`staged ${dir}\n  bin/: ${shipped.join(', ')}`);
+            const { dir, shipped } = stagePlatform(validateVersion(args.version), target, from, OUT, args.page && resolve(args.page));
+            console.log(`staged ${dir}\n  bin/: ${shipped.join(', ')}, notebook/`);
         } else {
-            console.error('usage: release.mjs main --version X | platform --version X [--target T] [--from DIR]');
+            console.error('usage: release.mjs main --version X | platform --version X [--target T] [--from DIR] [--page DIR]');
             process.exit(2);
         }
     } catch (error) {

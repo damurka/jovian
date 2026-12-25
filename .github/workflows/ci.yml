@@ -64,6 +64,21 @@ jobs:
       - name: Unit tests
         run: npm run test:unit
 
+      - name: The notebook page (types, build, tests)
+        working-directory: packages/notebook
+        run: npm ci --ignore-scripts && npm run build && npm test
+
+      - name: Upload the notebook page
+        uses: actions/upload-artifact@v7
+        with:
+          name: notebook-page
+          path: dist/notebook
+          if-no-files-found: error
+
+      # Fails on a link that leads nowhere, a page of site/pages/ with no place in site/nav.mjs, an export with no page
+      - name: The documentation site (build, links)
+        run: npm run build:site
+
       - name: Upload the library
         uses: actions/upload-artifact@v7
         with:
@@ -111,7 +126,7 @@ jobs:
           - { target: linux-arm64,  os: ubuntu-24.04-arm }
           - { target: darwin-arm64, os: macos-latest }
           - { target: darwin-x64,   os: macos-15-intel }
-          # Not supported (docs/releasing.md): win32-arm64 (R for Windows on ARM64 is
+          # Not supported (site/pages/releasing.md): win32-arm64 (R for Windows on ARM64 is
           # experimental and not on CRAN) and linux-armhf (32-bit ARM; GitHub has no
           # runner that can run 32-bit ARM code).
 
@@ -208,13 +223,13 @@ jobs:
       - name: Run native tests (ctest)
         run: ctest --test-dir dist/native -C Release --output-on-failure --timeout 180
 
-      # Said where it is read, not only in docs/releasing.md: a green run does not cover Stata.
+      # Said where it is read, not only in site/pages/releasing.md: a green run does not cover Stata.
       - name: Note what this run could not test
         shell: bash
         run: |
           {
             echo "### Not covered on ${{ matrix.target }}"
-            echo "**Stata (Callisto):** CI has no licensed Stata, so callisto_test's Stata cases were skipped here and the Stata integration test does not run. Before a release, run them on a machine with Stata: \`STATA_HOME=... ctest --test-dir dist/native -C Release -R CallistoTest\` and \`STATA_HOME=... npm run test:integration\` (docs/releasing.md)."
+            echo "**Stata (Callisto):** CI has no licensed Stata, so callisto_test's Stata cases were skipped here and the Stata integration test does not run. Before a release, run them on a machine with Stata: \`STATA_HOME=... ctest --test-dir dist/native -C Release -R CallistoTest\` and \`STATA_HOME=... npm run test:integration\` (site/pages/releasing.md)."
           } >> "$GITHUB_STEP_SUMMARY"
 
       # tar keeps the kernels' executable bit, which an artifact on its own loses (relative paths: Windows' GNU tar
@@ -230,6 +245,11 @@ jobs:
           if-no-files-found: error
 
       # ---- The platform package: only when release.yml asks for it -------------
+
+      # (built here and not taken from the library job, for which this one would have to wait: it takes seconds)
+      - name: Build the notebook page, for the package
+        if: inputs.package
+        run: npm run build:notebook
 
       - name: Pack the platform package
         if: inputs.package
@@ -319,6 +339,33 @@ jobs:
 
       - name: Integration tests
         run: node --test --test-force-exit test/integration/*.test.ts
+
+      # The notebook page in the machine's own Chrome (GitHub's arm64 Linux has none), on Themisto; on Linux on a real
+      # Jupyter Server as well
+      - uses: actions/download-artifact@v8
+        if: matrix.r == 'release' && matrix.target != 'linux-arm64'
+        with:
+          name: notebook-page
+          path: dist/notebook
+
+      - name: A Jupyter Server with the notebook page
+        if: matrix.r == 'release' && matrix.target == 'linux-x64'
+        run: |
+          python -m venv "$RUNNER_TEMP/jupyter"
+          "$RUNNER_TEMP/jupyter/bin/pip" install --quiet jupyter-server ipykernel
+          mkdir "$RUNNER_TEMP/notebooks"
+          TOKEN=only-for-this-job
+          "$RUNNER_TEMP/jupyter/bin/jupyter-server" --no-browser --port 8932 --ServerApp.ip=127.0.0.1 --ServerApp.root_dir="$RUNNER_TEMP/notebooks" \
+            --ServerApp.extra_static_paths="$PWD/dist/notebook" --IdentityProvider.token=$TOKEN > "$RUNNER_TEMP/jupyter.log" 2>&1 &
+          curl --silent --output /dev/null --fail --retry 60 --retry-delay 1 --retry-all-errors http://127.0.0.1:8932/api || { cat "$RUNNER_TEMP/jupyter.log"; exit 1; }
+          echo "JOVIAN_TEST_JUPYTER_URL=http://127.0.0.1:8932" >> "$GITHUB_ENV"
+          echo "JOVIAN_TEST_JUPYTER_TOKEN=$TOKEN" >> "$GITHUB_ENV"
+
+      - name: Browser tests of the notebook page
+        if: matrix.r == 'release' && matrix.target != 'linux-arm64'
+        shell: bash
+        working-directory: packages/notebook
+        run: npm ci --ignore-scripts && npm run test:browser
 
   # The packed packages, installed into an empty project and run from there, starting from an R library with nothing
   # in it -- which they must leave empty: nothing is installed for the kernel to run.
