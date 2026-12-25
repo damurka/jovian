@@ -269,6 +269,13 @@ A hundred calls are waiting already, from all clients of the session together. W
 </details>
 
 <details>
+<summary><code>Session … was stopped; createSession() starts a new one</code></summary>
+
+Your code still uses a session after `stop()`, `stopAll()` or `detach()`. `session.isStopped` tells you before you ask.
+
+</details>
+
+<details>
 <summary><code>Execution aborted: an earlier execution failed with stopOnError</code></summary>
 
 This is what `stopOnError` is for: earlier code failed, so this was skipped. `result.aborted` is `true`.

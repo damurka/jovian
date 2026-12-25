@@ -5,7 +5,9 @@ Versions come from tags ([how](https://jovian.damurka.com/contributing/releasing
 
 ## Unreleased
 
-Nothing yet.
+- **A packaged Electron app finds its kernels** in `app.asar.unpacked`; `JOVIAN_NATIVE_DIR` need not be set for it any more. If your packager left them inside `app.asar`, the error says what to change. It was `spawn … ENOENT`.
+- **A session that was stopped says so.** `execute()`, `complete()` and the like reject at once after `stop()`, `stopAll()` or `detach()`. They used to wait for ever, or until their timeout.
+- **`listVariables()` and `readTable()` answer** when a cell before them fails with `stopOnError`, or in a notebook. They used to fail with "Execution aborted" or "var_list failed: no reply". Code that waits is still skipped.
 
 ## 0.3.0 (24 December 2026)
 

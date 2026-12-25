@@ -558,9 +558,15 @@ export class Session extends EventEmitter {
         for (const one of waiting) one.reject(new Error(reason));
     }
 
+    private refuseStopped(): void {
+        if (this.stopped) throw new Error(`Session ${this.info.sessionId} was stopped; createSession() starts a new one`);
+    }
+
     // Ready to be sent something. A kernel that has ended answers nothing: said at once, not after a timeout.
     private async whenAlive(): Promise<void> {
+        this.refuseStopped();
         await this.readyPromise;
+        this.refuseStopped(); // (in the meantime)
         if (this.dead !== undefined) {
             throw new Error(`The session's kernel has ended (${this.dead}); restart() starts a new one`);
         }
@@ -709,7 +715,7 @@ export class Session extends EventEmitter {
 
     // `waitForCell`: false has the supervisor say so, rather than wait, when a complete/inspect can't be answered now.
     private async sendRequest<T>(msgType: string, content: Record<string, unknown>, options: BusyRequestOptions): Promise<T> {
-        await this.readyPromise;
+        await this.whenAlive();
 
         const id = randomUUID();
         const timeoutMs = options.timeout ?? DEFAULT_REQUEST_TIMEOUT_MS;
@@ -998,7 +1004,7 @@ export class Session extends EventEmitter {
     // comm_close whose parentMsgId is the msgId returned here). Each returns
     // the msg id it was sent under for that correlation.
     private async sendComm(msgType: string, content: Record<string, unknown>): Promise<string> {
-        await this.readyPromise;
+        await this.whenAlive();
         const id = randomUUID();
         this.send({ type: 'request', id, channel: 'shell', msgType, content });
         return id;
