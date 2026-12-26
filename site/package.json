@@ -7,7 +7,7 @@
         "preview": "node preview.mjs"
     },
     "devDependencies": {
-        "@damurka/docly": "0.5.2",
+        "@damurka/docly": "0.6.0",
         "@fontsource-variable/bricolage-grotesque": "5.3.2",
         "@fontsource-variable/jetbrains-mono": "5.3.1",
         "@fontsource-variable/source-sans-3": "5.3.2",
