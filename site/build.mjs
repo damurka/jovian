@@ -36,7 +36,6 @@ for (const name of readdirSync(join(ROOT, 'site', 'pages'), { recursive: true })
     if (file.endsWith('.md') && !pages.some((page) => page.file === file)) problems.push(`${file} is not in site/nav.mjs`);
 }
 const nameOf = ({ label, source }) => (label ?? /^# (.*)$/m.exec(source)[1]).replaceAll('`', '');
-const escaped = (text) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
 
 // The first page of each tab: its groups, and a card for each page of them
 for (const [tab, [title, text]] of Object.entries(TABS)) {
@@ -44,7 +43,7 @@ for (const [tab, [title, text]] of Object.entries(TABS)) {
     const groups = Map.groupBy(own, ({ route }) => posix.dirname(route));
     const cards = [...groups].map(([folder, list]) => {
         const name = folder === tab ? '' : `## ${folder.split('/').at(-1).replaceAll('-', ' ').replace(/^./, (first) => first.toUpperCase())}\n\n`;
-        return `${name}<div class="cards">\n${list.map((page) => `<a href="${BASE}/${page.route}"><b>${escaped(nameOf(page))}</b> ${escaped(page.about)}</a>`).join('\n')}\n</div>`;
+        return `${name}:::cards\n${list.map((page) => `- [${nameOf(page)}](${ORIGIN}${BASE}/${page.route}): ${page.about}`).join('\n')}\n:::`;
     });
     pages.splice(pages.indexOf(own[0]), 0, { route: tab, file: `${tab}.md`, source: `# ${title}\n\n${text}\n\n${cards.join('\n\n')}\n` });
 }
@@ -82,17 +81,15 @@ function linked({ file, source }) {
     // Code is left as it is.
     return source.split(/(^```[\s\S]*?^```$)/m).map((part, i) => i % 2 ? part : part
         .replace(/\]\(([^)\s]+)\)/g, (_, link) => `](${resolved(link)})`)
+        // (Docly's look for what opens)
+        .replace(/^<details>$/gm, '<details class="fold">')
         .replace(/(<a [^>]*href=")([^"]+)"/g, (_, before, link) => `${before}${resolved(link).replace(ORIGIN, '')}"`)).join('');
 }
 
-/** The HTML of a page as Markdown, for llms.txt, the search and the .md of each page. */
+/** For llms.txt, the search and the .md of each page: a question that opens is a heading, so that the search has it by itself. */
 const plain = (source) => source.split(/(^```[\s\S]*?^```$)/m).map((part, i) => i % 2 ? part : part
-    .replace(/^<h1>.*<\/h1>$/gm, '').replace(/<figure><pre>(.*?)<\/pre><\/figure>/g, '`$1`').replace(/<img [^>]*alt="([^"]*)"[^>]*>/g, '$1')
-    .replace(/^<a [^>]*href="([^"]+)"[^>]*><b>(.*?)<\/b> ?(.*)<\/a>$/gm, (_, link, name, text) => `- [${name}](${link.startsWith('/') ? ORIGIN : ''}${link}): ${text}`)
-    .replace(/<a [^>]*href="([^"]+)"[^>]*>(.*?)<\/a>/g, (_, link, text) => `[${text}](${link.startsWith('/') ? ORIGIN : ''}${link})`)
-    .replace(/^<summary>(.*)<\/summary>$/gm, (_, text) => `### ${text.replace(/<\/?code>/g, '`')}`).replace(/^<\/?details>$/gm, '').replace(/^> \[!(\w)(\w+)\]$/gm, (_, first, rest) => `> **${first}${rest.toLowerCase()}**`)
-    .replace(/<b>(.*?)<\/b>/g, '**$1.**').replace(/<code>(.*?)<\/code>/g, '`$1`').replace(/^<\/?(div|p|figure)[^>]*>/gm, '').replace(/<\/(p|figure)>$/gm, '')
-    .replaceAll('&lt;', '<').replaceAll('&amp;', '&')).join('').replace(/\n{3,}/g, '\n\n');
+    .replace(/^<summary>(.*)<\/summary>$/gm, (_, text) => `\n### ${text.replace(/<\/?code>/g, '`').replaceAll('&lt;', '<').replaceAll('&amp;', '&')}`)
+    .replace(/^> \[!(\w)(\w+)\]$/gm, (_, first, rest) => `> **${first}${rest.toLowerCase()}**`)).join('');
 
 // The look: assets/ and the fonts, named with a hash so that a browser takes a new one at once
 const FONTS = { bricolage: 'bricolage-grotesque/files/bricolage-grotesque-latin-wght-normal', source: 'source-sans-3/files/source-sans-3-latin-wght-normal', 'source-italic': 'source-sans-3/files/source-sans-3-latin-wght-italic', jetbrains: 'jetbrains-mono/files/jetbrains-mono-latin-wght-normal' };
