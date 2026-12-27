@@ -1,4 +1,4 @@
-# Jovian
+# Run R, Python and Stata in Node.js and Electron
 
 :::hero R, Python and Stata, inside your app
 Jovian runs the real thing from Node.js and Electron. Send code, and get back what it prints, plots and returns, as it happens.

@@ -156,7 +156,7 @@ for (const { route } of pages) {
     write(`${route}.md`, await get(`${route}.md`));
     for (const [, asset] of body.matchAll(/\/_assets\/([\w.-]+)/g)) assets.add(asset);
 }
-for (const file of ['search.json', 'llms.txt', 'llms-full.txt', 'sitemap.xml', '_spec/docs.json', ...[...assets].map((name) => `_assets/${name}`)]) {
+for (const file of ['search.json', 'llms.txt', 'llms-full.txt', 'sitemap.xml', 'robots.txt', '_spec/docs.json', ...[...assets].map((name) => `_assets/${name}`)]) {
     write(file, await get(file));
 }
 const icon = readFileSync(join(import.meta.dirname, 'icon.svg'));
