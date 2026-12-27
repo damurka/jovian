@@ -3,7 +3,7 @@
 //
 // [page on the site, file in the repository, what a card says of it, name if not its title]
 export const PAGES = [
-    ['index', 'site/home.md'],
+    ['index', 'site/home.md', '', 'Jovian'],
 
     ['get-started/what-is-jovian', 'site/pages/what-is-jovian.md', 'What it does, why it exists, who it is for, and when to use something else.'],
     ['get-started/install', 'site/pages/install.md', 'What you need on each platform, and the settings you can leave alone.'],
