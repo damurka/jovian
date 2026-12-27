@@ -3,7 +3,7 @@
 What each release of `@damurka/jovian` (and its platform packages, released together) changed for someone using it.
 Versions come from tags ([how](https://jovian.damurka.com/contributing/releasing)); the newest is first.
 
-## Unreleased
+## 0.3.1 (27 December 2026)
 
 - **A packaged Electron app finds its kernels** in `app.asar.unpacked`; `JOVIAN_NATIVE_DIR` need not be set for it any more. If your packager left them inside `app.asar`, the error says what to change. It was `spawn … ENOENT`.
 - **A session that was stopped says so.** `execute()`, `complete()` and the like reject at once after `stop()`, `stopAll()` or `detach()`. They used to wait for ever, or until their timeout.
