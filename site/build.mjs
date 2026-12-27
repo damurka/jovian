@@ -61,6 +61,19 @@ for (const [tab, [title, text]] of Object.entries(TABS)) {
     pages.splice(pages.indexOf(own[0]), 0, { route: tab, file: `${tab}.md`, source: `# ${title}\n\n${text}\n\n${cards.join('\n\n')}\n` });
 }
 
+// ---- When each page last changed: the day of the last commit to its file ----
+
+const git = (...args) => execFileSync('git', ['-c', 'core.quotepath=off', ...args], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 28 });
+const dates = new Map();
+// (a checkout with only the last commit would give every file that day, so there it has none)
+if (git('rev-parse', '--is-shallow-repository').trim() === 'false') {
+    let day;
+    for (const line of git('log', '--format=%x00%cs', '--name-only', '--', '*.md').split('\n')) {
+        if (line.startsWith('\0')) day = line.slice(1);
+        else if (line && !dates.has(line)) dates.set(line, day);
+    }
+}
+
 // ---- Links: between files, as they work on GitHub too. To a page of the site, or else to the file on GitHub ----
 
 /** What GitHub and Docly make of a heading. */
@@ -113,7 +126,7 @@ const handlerOf = (textOf) => createHandler({
     spec: false, title: 'Jovian', siteUrl: ORIGIN, basePath: BASE, guidesRoute: '',
     guides: pages.filter(({ route }) => route !== 'changelog').map((page, i) => ({
         path: page.route in TABS ? `${page.route}/index.md` : `${page.route}.md`,
-        source: `---\norder: ${i + 1}\n${page.label ? `sidebar_label: ${JSON.stringify(page.label)}\n` : ''}---\n\n${textOf(linked(page))}`
+        source: `---\norder: ${i + 1}\n${page.label ? `sidebar_label: ${JSON.stringify(page.label)}\n` : ''}${dates.has(page.file) ? `updated: ${dates.get(page.file)}\n` : ''}---\n\n${textOf(linked(page))}`
     })),
     // (it has its own title)
     changelog: { source: linked(pages.at(-1)).replace(/^# .*\n/, '') },
