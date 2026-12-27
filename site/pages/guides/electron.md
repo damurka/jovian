@@ -36,29 +36,38 @@ In `package.json`, set these two:
 }
 ```
 
-## 2. The main process
+## 2. Write the four files
 
-`main.js` owns R:
+`main.js` owns R, `preload.cjs` is the bridge, and `index.html` and `window.js` are the window. Choose a step to see its lines.
 
+:::walkthrough
+@file main.js
 <!-- code: ../../../examples/electron/main.js -->
-
-## 3. The bridge
-
-`preload.cjs` says what the window may ask for. Nothing else gets through:
-
+@file preload.cjs
 <!-- code: ../../../examples/electron/preload.cjs -->
-
-## 4. The window
-
-`index.html`:
-
+@file index.html
 <!-- code: ../../../examples/electron/index.html -->
-
-`window.js`:
-
+@file window.js
 <!-- code: ../../../examples/electron/window.js -->
+@step Say where Jovian's programs are {main.js: `if (app.isPackaged)` to `}`}
+Only for a packaged app, and only up to Jovian 0.3.0. [Package it](#package-it) says why.
+@step Start R {main.js: `async function start` to `}`}
+It passes on what R says, and notices when R ends. A crash doesn't take the app along.
+@step Run and stop {main.js: `ipcMain.handle('run'` to `ipcMain.handle('stop'`}
+R starts with the first Run, so the window opens at once. To have it ready sooner, call `start()` when the window opens. `timeout: 0` is there because a person is watching and has a Stop button. Without it, code is stopped after 30 seconds.
+@step Leave nothing behind {main.js: `let stopped` to `});`}
+R gets five seconds to end by itself. If your app crashes, its sessions end too.
+@step Open a small door {preload.cjs: `contextBridge` to `});`}
+The window may ask for these four things. Nothing else gets through.
+@step Allow no foreign scripts {index.html: `<meta http-equiv` to `<meta http-equiv`}
+Only the app's own script runs, and pictures come only from the data that R sent.
+@step Show what comes back {window.js: `window.r.onOutput` to `});`}
+It builds text and pictures, never HTML. For [HTML results](running-code.md#show-all-of-it-in-a-page), add a sandboxed frame.
+@step Send the code {window.js: `$('run')` to `});`}
+While code runs, Run is off and Stop is on.
+:::
 
-## 5. Run it
+## 3. Run it
 
 ```sh
 npx electron .
@@ -71,13 +80,6 @@ Press **Run**: a summary and a histogram appear. Then try what usually goes wron
 | `Sys.sleep(60)`, then press Stop | It stops, and `x` is still there |
 | `log("a")` | The error, in red |
 | `quit()` | "R has ended". Run something, and there is a new R |
-
-## Why it is built this way
-
-- **R starts with the first Run**, so the window opens at once. To have R ready sooner, call `start()` when the window opens.
-- **`timeout: 0`**: a person is watching and has a Stop button. Without it, code is stopped after 30 seconds.
-- **The page builds text and pictures, never HTML**, and its `Content-Security-Policy` allows no foreign scripts. For [HTML results](running-code.md#show-all-of-it-in-a-page), add a sandboxed frame.
-- **`before-quit`** gives R five seconds to end by itself. If your app crashes, its sessions end too.
 
 ## Package it
 

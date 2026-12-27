@@ -13,19 +13,40 @@ flowchart LR
 > [!TIP]
 > Is your page a Shiny app already? Then you need no program: see [Hosting Shiny apps](hosting.md).
 
-## 1. The server
+## 1. Write the two files
 
-Save this as `server.js`. It needs no web framework; in Express or Fastify, the parts stay the same.
+The server is `server.js`, and the page is `index.html` beside it. Choose a step to see its lines. The server needs no web framework; in Express or Fastify, the parts stay the same.
 
+:::walkthrough
+@file server.js
 <!-- code: ../../../examples/web-app/server.js -->
-
-## 2. The page
-
-Save this as `index.html`, beside it:
-
+@file index.html
 <!-- code: ../../../examples/web-app/index.html -->
+@step Set the limits {server.js: `const MAX_VISITORS` to `const visitors`}
+How many may come, how long an unused R stays, and how much memory and time each may take. With `warmKernels: 1` an R is started ahead, so most visitors don't wait for it.
+@step Give each browser its own R {server.js: `function sessionOf` to `}`}
+It keeps the promise, not the session. Two quick requests of one visitor then wait for the same R, and don't start two.
+@step Start it, and notice when it ends {server.js: `async function start` to `}`}
+When an R ends or crashes, the visitor is forgotten. The next request starts a new one.
+@step Build the code yourself {server.js: `const COLUMNS` to `}`}
+**The visitor never sends code.** They send a column, a number and a title, and the server checks them. The title goes in with `JSON.stringify()`, so it stays a title whatever is typed. [More on that](running-code.md#put-values-into-code).
+@step Send each result at once {server.js: `async function run` to `}`}
+Each message from R becomes a line of JSON. A WebSocket works as well, and is better when the page also sends things while code runs.
+@step Know the browser again {server.js: `const server` to `});`}
+A cookie that nobody can guess says whose R it is.
+@step Stop what nobody uses {server.js: `setInterval` to `}, 60_000)`}
+Once a minute, an R that has waited too long is stopped, and its memory is free.
+@step End with the server {server.js: `for (const signal` to `}`}
+`stopAll()` ends every R before the server goes.
+@step Send the choice {index.html: `    $('form')` to `    });`}
+The page reads the answer line by line while it comes. The last piece may be half a line, so it waits for the rest.
+@step Show text as text {index.html: `    function addText` to `    }`}
+What the visitor typed can be in the output. It never becomes HTML.
+@step Show the plot {index.html: `    function show` to `    }`}
+A picture comes in base64, with the width it is to be shown in.
+:::
 
-## 3. Run it
+## 2. Run it
 
 ```sh
 npm init -y
@@ -36,30 +57,15 @@ node server.js
 
 Open `http://127.0.0.1:3000/` and press **Run**. The steps appear one by one, then the histogram. Press **Stop** in the middle, and it stops. Open the page in another browser: that is another R.
 
-## How it works
+## One R for each, or one for all
 
-**The visitor never sends code.** They send a column, a number and a title. The server checks these and builds the code itself. A title goes in with `JSON.stringify()`, so it stays a title whatever is typed. [More on that](running-code.md#put-values-into-code).
-
-**One session for each browser**, found by a cookie that nobody can guess.
+The example gives every browser a session of its own. That isn't always best:
 
 | Choose | When |
 |---|---|
 | One session for each visitor | They have data or steps of their own |
 | One session for all | Everyone asks the same quick questions. They wait for each other |
 | A new session for each request | Nothing may be left over. Slower: use `warmKernels` |
-
-**The answer is a stream.** Each message from R becomes a line of JSON, sent at once. A WebSocket works as well, and is better when the page also sends things while code runs.
-
-**There is an end to everything:**
-
-| Limit | In the example |
-|---|---|
-| Visitors at once | `MAX_VISITORS` |
-| An R that nobody uses | Stops after `IDLE_MINUTES` |
-| Memory of one R | `limits.memoryMb` |
-| Time for one request | `limits.runningSeconds`, and `timeout` |
-
-**`warmKernels: 1`** keeps one R started ahead, so most visitors don't wait for it.
 
 ## If visitors may write code
 

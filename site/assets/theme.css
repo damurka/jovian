@@ -46,11 +46,11 @@ body { font-size: 16px; }
 .guide-body > p:first-child { font-size: 20px; line-height: 1.55; color: var(--text-muted); }
 .guide-body > p:first-child strong { color: var(--text); }
 .guide-body h2 { margin-top: 60px; }
-.guide-body h3 { margin-top: 38px; }
+.guide-body > h3 { margin-top: 38px; }
 .guide-body li { margin: 7px 0; }
 .guide-body p a, .guide-body li a, .guide-body td a { text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 35%, transparent); text-underline-offset: 3px; }
 .guide-body p a:hover, .guide-body li a:hover, .guide-body td a:hover { text-decoration-color: currentColor; }
-.md code { font-size: .845em; padding: .1em .35em; border: 0; background: var(--bg-hover); }
+.md :not(pre) > code { font-size: .845em; padding: .1em .35em; border: 0; background: var(--bg-hover); }
 .guide-body h2 code, .guide-body h3 code { font-size: .86em; padding: 0; background: none; }
 
 .md table { font-size: 16px; line-height: 1.55; }
@@ -62,6 +62,14 @@ body { font-size: 16px; }
 .code-card { box-shadow: none; }
 .code-card.code-inline:not(.shown-code > *, .tab-panel > *) { margin: 6px 0 26px; }
 .code-head { padding-top: 6px; padding-bottom: 0; border: 0; }
+
+/* On a phone a walkthrough's code stays in view, above its steps */
+@media (max-width: 900px) {
+  .walkthrough { grid-template-columns: minmax(0, 1fr); }
+  .wt-code { position: sticky; top: var(--header-h); z-index: 1; order: -1; min-width: 0; border-bottom: 1px solid var(--border); }
+  .wt-panel { max-height: 34vh; border-radius: var(--corner-l) var(--corner-l) 0 0; }
+  .wt-steps { border-bottom: 0; }
+}
 
 /* What one can do with a page is there when it is looked for */
 .page-actions { opacity: .75; }
