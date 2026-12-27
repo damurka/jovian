@@ -84,24 +84,45 @@ const { userExpressions } = await session.execute('m <- mean(cars$speed)', {
 console.log(userExpressions.mean.data['text/plain']);      // [1] 15.4
 ```
 
-For more than one number, have the code write JSON:
+For more than one number:
 
-| Language | Code | Then |
-|---|---|---|
-| R | `cat(jsonlite::toJSON(list(mean = m), auto_unbox = TRUE))` | `JSON.parse()` of the text from stdout |
-| Python | `import json; print(json.dumps({"mean": m}))` | The same |
-| Stata | `userExpressions: { r2: 'e(r2)' }` | `Number()` of its text |
-
-For whole tables, there is a [better way](data.md).
-
-Printed text can come in several pieces. Join them before you read them:
+:::tabs
+@tab R
+Have the code write JSON, and read what it printed:
 
 ```js
+const result = await session.execute('cat(jsonlite::toJSON(list(mean = mean(cars$speed), n = nrow(cars)), auto_unbox = TRUE))');
 const text = result.output
     .filter((message) => message.msgType === 'stream' && message.content.name === 'stdout')
     .map((message) => message.content.text)
-    .join('');
+    .join('');                                             // it can come in several pieces
+const { mean, n } = JSON.parse(text);                      // 15.4 and 50
 ```
+
+This needs the R package jsonlite.
+@tab Python
+Have the code write JSON, and read what it printed:
+
+```js
+const result = await session.execute('import json\nx = [4, 8, 15]\nprint(json.dumps({"mean": sum(x) / len(x), "n": len(x)}))');
+const text = result.output
+    .filter((message) => message.msgType === 'stream' && message.content.name === 'stdout')
+    .map((message) => message.content.text)
+    .join('');                                             // it can come in several pieces
+const { mean, n } = JSON.parse(text);                      // 9 and 3
+```
+@tab Stata
+Ask for each by its name, and make a number of its text:
+
+```js
+const { userExpressions } = await session.execute('sysuse auto, clear\nregress mpg weight', {
+    userExpressions: { r2: 'e(r2)', n: 'e(N)' }
+});
+const r2 = Number(userExpressions.r2.data['text/plain']);  // 0.65…
+```
+:::
+
+For whole tables, there is a [better way](data.md).
 
 ## Put values into code
 

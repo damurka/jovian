@@ -21,7 +21,20 @@ const text = (file) => readFileSync(join(ROOT, file), 'utf8').replaceAll('\r', '
 /** A page: with the programs that it names in `<!-- code: file -->`, which GitHub has a link to, and no other comments. */
 const read = (file) => text(file)
     .replace(/^<!-- code: (.+) -->$/gm, (_, name) => `\`\`\`${name.split('.').at(-1).replace('cjs', 'js')}\n${text(posix.join(posix.dirname(file), name)).trim().replace('../../dist/lib/index.js', '@damurka/jovian')}\n\`\`\``)
-    .replace(/^<!--[\s\S]*?-->\n/gm, '');
+    .replace(/^<!--[\s\S]*?-->\n/gm, '')
+    .replace(/^:::walkthrough\n[\s\S]*?^:::$/gm, (block) => located(block, file));
+
+/** A walkthrough's steps name the first and the last line they are about, by how these begin: {file: `first` to `last`}. Docly wants numbers. */
+function located(block, page) {
+    const files = new Map([...block.matchAll(/^@file (.+)\n```\w+\n([\s\S]*?)\n```$/gm)].map(([, name, code]) => [name, code.split('\n')]));
+    return block.replace(/^(@step .*)\{([^:]+): `(.+?)` to `(.+?)`\}$/gm, (_, title, name, first, last) => {
+        const lines = files.get(name) ?? [];
+        const from = lines.findIndex((line) => line.startsWith(first));
+        const to = lines.findIndex((line, i) => i >= from && line.startsWith(last));
+        if (from < 0 || to < 0) problems.push(`${page}: ${name} has no "${from < 0 ? first : last}" for "${title.trim()}"`);
+        return `${title}{${name}:${from + 1}-${to + 1}}`;
+    });
+}
 
 // ---- The pages ----
 
